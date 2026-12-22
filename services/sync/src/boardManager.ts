@@ -1,0 +1,316 @@
+import { WebSocket } from 'ws';
+import * as Y from 'yjs';
+import * as awarenessProtocol from 'y-protocols/awareness';
+import { config } from './config';
+import { PersistenceService } from './persistence';
+import { RedisSyncBus } from './redisBus';
+import { encodeAwarenessMessage, encodeSyncUpdate } from './protocol';
+import type { BoardRole } from './schema';
+
+export interface ClientMetadata {
+  userId: string;
+  name: string;
+  email: string;
+  role: BoardRole;
+}
+
+export class BoardRoom {
+  public readonly boardId: string;
+  public readonly doc: Y.Doc;
+  public readonly awareness: awarenessProtocol.Awareness;
+  public readonly clients = new Map<WebSocket, ClientMetadata>();
+  public readonly controlledClientIds = new Map<WebSocket, Set<number>>();
+
+  public latestSeq = 0;
+  public pendingUpdateCount = 0;
+  public idleTimer: NodeJS.Timeout | null = null;
+  public isDestroyed = false;
+
+  private writeChain: Promise<void> = Promise.resolve();
+
+  constructor(boardId: string) {
+    this.boardId = boardId;
+    this.doc = new Y.Doc();
+    this.awareness = new awarenessProtocol.Awareness(this.doc);
+    // Server Y.Doc itself is not a user cursor/presence peer
+    this.awareness.setLocalState(null);
+  }
+
+  enqueueWrite(task: () => Promise<void>): Promise<void> {
+    const next = this.writeChain.then(task).catch((err) => {
+      console.error(`[BoardRoom:${this.boardId}] Persistence error:`, err);
+    });
+    this.writeChain = next;
+    return next;
+  }
+
+  waitForPendingWrites(): Promise<void> {
+    return this.writeChain;
+  }
+}
+
+export class BoardManager {
+  public readonly rooms = new Map<string, BoardRoom>();
+  private readonly loadingPromises = new Map<string, Promise<BoardRoom>>();
+  private readonly closingPromises = new Map<string, Promise<void>>();
+
+  private readonly persistence: PersistenceService;
+  private readonly redisBus: RedisSyncBus;
+
+  constructor(persistence: PersistenceService, redisBus: RedisSyncBus) {
+    this.persistence = persistence;
+    this.redisBus = redisBus;
+  }
+
+  async getOrLoadRoom(boardId: string): Promise<BoardRoom> {
+    // If the room is currently finishing idle eviction, wait for it to flush cleanly first
+    const closing = this.closingPromises.get(boardId);
+    if (closing) {
+      await closing;
+    }
+
+    const existing = this.rooms.get(boardId);
+    if (existing && !existing.isDestroyed) {
+      this.cancelIdleTimer(existing);
+      if (existing.clients.size === 0) {
+        this.scheduleIdleTimer(existing);
+      }
+      return existing;
+    }
+
+    const inflight = this.loadingPromises.get(boardId);
+    if (inflight) {
+      const room = await inflight;
+      this.cancelIdleTimer(room);
+      if (room.clients.size === 0) {
+        this.scheduleIdleTimer(room);
+      }
+      return room;
+    }
+
+    const loadPromise = this.loadRoomInternal(boardId);
+    this.loadingPromises.set(boardId, loadPromise);
+
+    try {
+      const room = await loadPromise;
+      if (room.clients.size === 0) {
+        this.scheduleIdleTimer(room);
+      }
+      return room;
+    } finally {
+      this.loadingPromises.delete(boardId);
+    }
+  }
+
+  private async loadRoomInternal(boardId: string): Promise<BoardRoom> {
+    const room = new BoardRoom(boardId);
+
+    // 1. Load snapshot + incremental updates from PostgreSQL
+    const loadedState = await this.persistence.loadBoardIntoDoc(
+      boardId,
+      room.doc
+    );
+    room.latestSeq = loadedState.latestSeq;
+    room.pendingUpdateCount = loadedState.pendingUpdateCount;
+
+    // 2. Wire Y.Doc update handler for local WS broadcast + Redis Pub/Sub + Postgres persistence
+    room.doc.on('update', (update: Uint8Array, origin: unknown) => {
+      if (origin === 'db-load') {
+        return;
+      }
+
+      // Broadcast binary Yjs update immediately to local WebSocket peers (except sender)
+      const wireMsg = encodeSyncUpdate(update);
+      for (const ws of room.clients.keys()) {
+        if (ws !== origin && ws.readyState === WebSocket.OPEN) {
+          ws.send(wireMsg);
+        }
+      }
+
+      if (origin === 'redis-remote') {
+        // Already persisted by originating instance
+        return;
+      }
+
+      // Publish to cross-instance Redis channel
+      this.redisBus.publishUpdate(boardId, update);
+
+      // Enqueue serialized PostgreSQL persistence & threshold compaction
+      const updateCopy = new Uint8Array(update);
+      void room.enqueueWrite(async () => {
+        const seq = await this.persistence.appendUpdate(boardId, updateCopy);
+        room.latestSeq = seq;
+        room.pendingUpdateCount += 1;
+
+        if (room.pendingUpdateCount >= config.COMPACTION_THRESHOLD) {
+          const snapshotState = Y.encodeStateAsUpdate(room.doc);
+          const compactedUpToSeq = room.latestSeq;
+          await this.persistence.compactSnapshot(
+            boardId,
+            snapshotState,
+            compactedUpToSeq
+          );
+          room.pendingUpdateCount = 0;
+        }
+      });
+    });
+
+    // 3. Wire Awareness handler
+    room.awareness.on(
+      'update',
+      (
+        {
+          added,
+          updated,
+          removed,
+        }: { added: number[]; updated: number[]; removed: number[] },
+        origin: unknown
+      ) => {
+        const changedClients = added.concat(updated, removed);
+        if (changedClients.length === 0) return;
+
+        if (origin instanceof WebSocket && room.clients.has(origin)) {
+          let controlled = room.controlledClientIds.get(origin);
+          if (!controlled) {
+            controlled = new Set<number>();
+            room.controlledClientIds.set(origin, controlled);
+          }
+          for (const id of added) controlled.add(id);
+          for (const id of updated) controlled.add(id);
+          for (const id of removed) controlled.delete(id);
+        }
+
+        const wireAwareness = encodeAwarenessMessage(
+          room.awareness,
+          changedClients
+        );
+        for (const ws of room.clients.keys()) {
+          if (ws !== origin && ws.readyState === WebSocket.OPEN) {
+            ws.send(wireAwareness);
+          }
+        }
+
+        if (origin !== 'redis-remote') {
+          const rawAwareness = awarenessProtocol.encodeAwarenessUpdate(
+            room.awareness,
+            changedClients
+          );
+          this.redisBus.publishAwareness(boardId, rawAwareness);
+        }
+      }
+    );
+
+    // 4. Subscribe to Redis cross-instance channels
+    await this.redisBus.subscribeBoard(
+      boardId,
+      (remoteUpdate) => {
+        if (!room.isDestroyed) {
+          Y.applyUpdate(room.doc, remoteUpdate, 'redis-remote');
+        }
+      },
+      (remoteAwareness) => {
+        if (!room.isDestroyed) {
+          awarenessProtocol.applyAwarenessUpdate(
+            room.awareness,
+            remoteAwareness,
+            'redis-remote'
+          );
+        }
+      }
+    );
+
+    this.rooms.set(boardId, room);
+    return room;
+  }
+
+  addClient(room: BoardRoom, ws: WebSocket, meta: ClientMetadata): void {
+    this.cancelIdleTimer(room);
+    room.clients.set(ws, meta);
+    room.controlledClientIds.set(ws, new Set<number>());
+  }
+
+  removeClient(room: BoardRoom, ws: WebSocket): void {
+    const controlled = room.controlledClientIds.get(ws);
+    if (controlled && controlled.size > 0) {
+      awarenessProtocol.removeAwarenessStates(
+        room.awareness,
+        Array.from(controlled),
+        null
+      );
+    }
+    room.controlledClientIds.delete(ws);
+    room.clients.delete(ws);
+
+    if (room.clients.size === 0 && !room.isDestroyed) {
+      this.scheduleIdleTimer(room);
+    }
+  }
+
+  private cancelIdleTimer(room: BoardRoom): void {
+    if (room.idleTimer) {
+      clearTimeout(room.idleTimer);
+      room.idleTimer = null;
+    }
+  }
+
+  private scheduleIdleTimer(room: BoardRoom): void {
+    this.cancelIdleTimer(room);
+    room.idleTimer = setTimeout(() => {
+      if (room.clients.size === 0 && !room.isDestroyed) {
+        void this.evictRoom(room);
+      }
+    }, config.IDLE_EVICTION_MS);
+  }
+
+  private async evictRoom(room: BoardRoom): Promise<void> {
+    if (room.isDestroyed || room.clients.size > 0) return;
+
+    room.isDestroyed = true;
+    this.cancelIdleTimer(room);
+    this.rooms.delete(room.boardId);
+
+    const evictionPromise = (async () => {
+      try {
+        await room.waitForPendingWrites();
+        if (room.pendingUpdateCount > 0 && room.latestSeq > 0) {
+          const snapshotState = Y.encodeStateAsUpdate(room.doc);
+          await this.persistence.compactSnapshot(
+            room.boardId,
+            snapshotState,
+            room.latestSeq
+          );
+          room.pendingUpdateCount = 0;
+        }
+      } catch (err) {
+        console.error(
+          `[BoardManager] Error compacting during eviction of ${room.boardId}:`,
+          err
+        );
+      } finally {
+        await this.redisBus.unsubscribeBoard(room.boardId).catch(() => {});
+        room.awareness.destroy();
+        room.doc.destroy();
+      }
+    })();
+
+    this.closingPromises.set(room.boardId, evictionPromise);
+    try {
+      await evictionPromise;
+    } finally {
+      this.closingPromises.delete(room.boardId);
+    }
+  }
+
+  async shutdownAll(): Promise<void> {
+    const activeRooms = Array.from(this.rooms.values());
+    await Promise.allSettled(
+      activeRooms.map(async (room) => {
+        for (const ws of room.clients.keys()) {
+          ws.close();
+        }
+        room.clients.clear();
+        await this.evictRoom(room);
+      })
+    );
+  }
+}

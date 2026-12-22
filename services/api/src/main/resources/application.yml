@@ -31,3 +31,7 @@ app:
     secret: ${INTERNAL_API_SECRET:mirro-internal-service-secret-2026}
   eval:
     enabled: ${ENABLE_EVAL_HOOKS:false}
+
+sync:
+  server:
+    url: ${SYNC_SERVER_INTERNAL_URL:http://localhost:4000}

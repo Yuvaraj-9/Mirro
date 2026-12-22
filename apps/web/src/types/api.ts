@@ -1,6 +1,41 @@
 export type BoardRole = 'owner' | 'editor' | 'commenter' | 'viewer';
 export type ShareRole = 'editor' | 'commenter' | 'viewer';
 
+export type BoardObjectType =
+  | 'sticky'
+  | 'rect'
+  | 'ellipse'
+  | 'text'
+  | 'connector'
+  | 'frame';
+
+export interface BoardObject {
+  id: string;
+  type: BoardObjectType;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  text: string;
+  color: string;
+  fromId: string | null;
+  toId: string | null;
+  points: number[] | null;
+  parentId: string | null;
+  zIndex: number;
+  createdBy: string;
+  updatedAt: number;
+  [extraKey: string]: unknown;
+}
+
+export interface OnlinePresenceUser {
+  clientId: number;
+  id: string;
+  name: string;
+  color: string;
+  role: BoardRole;
+}
+
 export interface User {
   id: string;
   email: string;

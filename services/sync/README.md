@@ -1,11 +1,18 @@
-# Mirro Sync Server (`services/sync`)
+# Mirro Realtime Yjs Sync Server (`services/sync`)
 
-> **Placeholder for Day 2**
+Node.js + TypeScript WebSocket & HTTP CRDT synchronization engine built on `yjs`, `y-protocols`, `lib0`, `ws`, PostgreSQL binary persistence, and Redis Pub/Sub.
 
-This directory is reserved for the Node.js + TypeScript real-time Yjs WebSocket synchronization server.
+## Capabilities (Day 2)
+- **Standard `y-websocket` Binary Protocol** on `ws://localhost:4000/<boardId>?token=<jwt>`.
+- **Handshake Auth & Socket-Level RBAC**: Verifies HS256 JWTs and queries `services/api` (`/api/internal/boards/:boardId/access`), dropping `syncStep2` and `update` frames from `viewer` and `commenter` roles while allowing `syncStep1` and Awareness.
+- **Race-Free Room Management**: `BoardManager` deduplicates concurrent cold loads via `loadingPromises`, serializes per-room DB writes, and evicts idle rooms after 30s with final compaction.
+- **PostgreSQL Binary Persistence & Compaction**: Appends incremental binary CRDT updates to `board_updates` and compacts into `board_snapshots` once `COMPACTION_THRESHOLD` (default `50`) is reached.
+- **Multi-Instance Redis Pub/Sub**: Broadcasts binary document updates and awareness states across instances via `mirro:board:<boardId>:updates` and `mirro:board:<boardId>:awareness`.
+- **Internal HTTP CRDT Bridge**: Exposes `GET/POST/PATCH/DELETE /internal/boards/:boardId/objects` (protected by `X-Internal-Secret`) so Spring Boot REST mutations transact directly on the live `Y.Doc`.
 
-## Planned Responsibilities (Day 2+)
-- Authenticate WebSocket connections using the shared HS256 `JWT_SECRET`.
-- Authorize board room joins and write permissions against `services/api` (`GET /api/internal/boards/{boardId}/access`).
-- Broadcast Yjs CRDT updates & awareness states across connected peers via Redis Pub/Sub.
-- Persist incremental `board_updates` and compact `board_snapshots` in PostgreSQL.
+## Commands
+```bash
+npm install
+npx tsc --noEmit
+npm start
+```
