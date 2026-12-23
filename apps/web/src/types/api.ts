@@ -28,12 +28,22 @@ export interface BoardObject {
   [extraKey: string]: unknown;
 }
 
-export interface OnlinePresenceUser {
-  clientId: number;
+export interface PresenceUserInfo {
   id: string;
   name: string;
   color: string;
   role: BoardRole;
+}
+
+export interface OnlinePresenceUser extends PresenceUserInfo {
+  clientId: number;
+}
+
+export interface RemotePresence {
+  clientId: number;
+  user: PresenceUserInfo;
+  cursor: { x: number; y: number } | null;
+  selectedIds: string[];
 }
 
 export interface User {

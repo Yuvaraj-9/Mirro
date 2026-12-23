@@ -7,8 +7,11 @@ import type {
   BoardObjectType,
   BoardRole,
   OnlinePresenceUser,
+  PresenceUserInfo,
+  RemotePresence,
   User,
 } from '../types/api';
+import { OBJECT_DEFAULTS } from '../components/canvas/types';
 
 export type ConnectionStatus = 'connected' | 'connecting' | 'disconnected';
 
@@ -27,32 +30,7 @@ const PRESENCE_PALETTE = [
   '#0D9488',
 ];
 
-const DEFAULT_WIDTH: Record<BoardObjectType, number> = {
-  sticky: 200,
-  rect: 200,
-  ellipse: 200,
-  text: 200,
-  frame: 400,
-  connector: 0,
-};
-
-const DEFAULT_HEIGHT: Record<BoardObjectType, number> = {
-  sticky: 150,
-  rect: 150,
-  ellipse: 150,
-  text: 60,
-  frame: 300,
-  connector: 0,
-};
-
-const DEFAULT_COLOR: Record<BoardObjectType, string> = {
-  sticky: '#FEF08A',
-  rect: '#DBEAFE',
-  ellipse: '#FCE7F3',
-  text: '#1E293B',
-  connector: '#64748B',
-  frame: '#F8FAFC',
-};
+const CURSOR_THROTTLE_MS = 40;
 
 export function deterministicColor(id: string): string {
   let hash = 0;
@@ -81,6 +59,7 @@ interface UseBoardSyncParams {
 }
 
 export interface CreateObjectInput {
+  id?: string;
   type: BoardObjectType;
   x?: number;
   y?: number;
@@ -95,6 +74,17 @@ export interface CreateObjectInput {
   zIndex?: number;
 }
 
+export interface BatchObjectUpdate {
+  id: string;
+  changes: Partial<Omit<BoardObject, 'id'>>;
+}
+
+interface RawAwarenessState {
+  user?: Partial<PresenceUserInfo>;
+  cursor?: { x: number; y: number } | null;
+  selectedIds?: unknown;
+}
+
 export function useBoardSync({
   boardId,
   token,
@@ -106,13 +96,31 @@ export function useBoardSync({
     useState<ConnectionStatus>('connecting');
   const [isIndexedDbSynced, setIsIndexedDbSynced] = useState(false);
   const [onlineUsers, setOnlineUsers] = useState<OnlinePresenceUser[]>([]);
+  const [remotePresences, setRemotePresences] = useState<RemotePresence[]>([]);
   const [isSimulatedOffline, setIsSimulatedOffline] = useState(false);
+
+  const [canUndoState, setCanUndoState] = useState(false);
+  const [canRedoState, setCanRedoState] = useState(false);
+
+  const [ydocState, setYdocState] = useState<Y.Doc | null>(null);
+  const [providerState, setProviderState] = useState<WebsocketProvider | null>(
+    null
+  );
 
   const docRef = useRef<Y.Doc | null>(null);
   const providerRef = useRef<WebsocketProvider | null>(null);
   const idbRef = useRef<IndexeddbPersistence | null>(null);
+  const undoManagerRef = useRef<Y.UndoManager | null>(null);
 
-  const canMutate = myRole === 'owner' || myRole === 'editor';
+  // Cursor throttling refs
+  const lastCursorSentAtRef = useRef<number>(0);
+  const pendingCursorRef = useRef<{ x: number; y: number } | null | undefined>(
+    undefined
+  );
+  const cursorTimerRef = useRef<number | null>(null);
+  const lastSelectedIdsKeyRef = useRef<string>('');
+
+  const canEdit = myRole === 'owner' || myRole === 'editor';
 
   useEffect(() => {
     if (!boardId || !token || !user || !myRole) {
@@ -122,11 +130,32 @@ export function useBoardSync({
     setConnectionStatus('connecting');
     setIsIndexedDbSynced(false);
     setIsSimulatedOffline(false);
+    setCanUndoState(false);
+    setCanRedoState(false);
+    lastSelectedIdsKeyRef.current = '';
 
     const ydoc = new Y.Doc();
     docRef.current = ydoc;
+    setYdocState(ydoc);
 
     const yObjects = ydoc.getMap<Y.Map<unknown>>('objects');
+
+    // Per-user UndoManager tracking ONLY local & future Day 5 ai-facilitator transactions
+    const undoManager = new Y.UndoManager(yObjects, {
+      trackedOrigins: new Set(['local', 'ai-facilitator']),
+      captureTimeout: 500,
+    });
+    undoManagerRef.current = undoManager;
+
+    const syncUndoStacks = () => {
+      setCanUndoState(undoManager.undoStack.length > 0);
+      setCanRedoState(undoManager.redoStack.length > 0);
+    };
+
+    undoManager.on('stack-item-added', syncUndoStacks);
+    undoManager.on('stack-item-popped', syncUndoStacks);
+    undoManager.on('stack-item-updated', syncUndoStacks);
+    undoManager.on('stack-cleared', syncUndoStacks);
 
     const syncObjectsToState = () => {
       const next: BoardObject[] = [];
@@ -147,7 +176,7 @@ export function useBoardSync({
 
     yObjects.observeDeep(syncObjectsToState);
 
-    // 1. Attach IndexedDB persistence immediately so cached offline data renders right away
+    // 1. Attach IndexedDB persistence immediately for instant offline load
     const idb = new IndexeddbPersistence(`mirro-board-${boardId}`, ydoc);
     idbRef.current = idb;
     idb.on('synced', () => {
@@ -155,11 +184,12 @@ export function useBoardSync({
       syncObjectsToState();
     });
 
-    // 2. Attach WebsocketProvider with JWT token query parameter
+    // 2. Attach WebsocketProvider
     const provider = new WebsocketProvider(SYNC_WS_URL, boardId, ydoc, {
       params: { token },
     });
     providerRef.current = provider;
+    setProviderState(provider);
 
     provider.on(
       'status',
@@ -168,31 +198,79 @@ export function useBoardSync({
       }
     );
 
-    // 3. Configure local Awareness state
-    provider.awareness.setLocalStateField('user', {
-      id: user.id,
-      name: user.name,
-      color: deterministicColor(user.id),
-      role: myRole,
+    // 3. Configure local Awareness state (user, cursor, selectedIds)
+    const localColor = deterministicColor(user.id);
+    provider.awareness.setLocalState({
+      user: {
+        id: user.id,
+        name: user.name,
+        color: localColor,
+        role: myRole,
+      },
+      cursor: null,
+      selectedIds: [],
     });
 
-    const syncAwarenessToState = () => {
+    const syncAwarenessToState = (
+      changes?: { added: number[]; updated: number[]; removed: number[] }
+    ) => {
+      // Skip unnecessary React re-renders when only our own local cursor/selection changed
+      if (
+        changes &&
+        changes.added.length === 0 &&
+        changes.removed.length === 0 &&
+        changes.updated.length === 1 &&
+        changes.updated[0] === ydoc.clientID
+      ) {
+        return;
+      }
+
       const states = provider.awareness.getStates();
       const peers: OnlinePresenceUser[] = [];
-      states.forEach((state, clientId) => {
-        const u = (state as { user?: Omit<OnlinePresenceUser, 'clientId'> })
-          ?.user;
-        if (u && typeof u.id === 'string') {
-          peers.push({
+      const remotes: RemotePresence[] = [];
+
+      states.forEach((raw, clientId) => {
+        const state = raw as RawAwarenessState;
+        const u = state?.user;
+        if (!u || typeof u.id !== 'string') return;
+
+        const userInfo: PresenceUserInfo = {
+          id: u.id,
+          name: u.name || 'Collaborator',
+          color: u.color || deterministicColor(u.id),
+          role: (u.role as BoardRole) || 'viewer',
+        };
+
+        peers.push({
+          clientId,
+          ...userInfo,
+        });
+
+        if (clientId !== ydoc.clientID) {
+          const cursor =
+            state.cursor &&
+            typeof state.cursor.x === 'number' &&
+            typeof state.cursor.y === 'number'
+              ? { x: state.cursor.x, y: state.cursor.y }
+              : null;
+
+          const selectedIds = Array.isArray(state.selectedIds)
+            ? state.selectedIds.filter(
+                (item): item is string => typeof item === 'string'
+              )
+            : [];
+
+          remotes.push({
             clientId,
-            id: u.id,
-            name: u.name || 'Collaborator',
-            color: u.color || deterministicColor(u.id),
-            role: u.role || 'viewer',
+            user: userInfo,
+            cursor,
+            selectedIds,
           });
         }
       });
+
       setOnlineUsers(peers);
+      setRemotePresences(remotes);
     };
 
     provider.awareness.on('change', syncAwarenessToState);
@@ -200,37 +278,66 @@ export function useBoardSync({
     syncObjectsToState();
 
     return () => {
+      if (cursorTimerRef.current !== null) {
+        window.clearTimeout(cursorTimerRef.current);
+        cursorTimerRef.current = null;
+      }
+      pendingCursorRef.current = undefined;
+      undoManager.off('stack-item-added', syncUndoStacks);
+      undoManager.off('stack-item-popped', syncUndoStacks);
+      undoManager.off('stack-item-updated', syncUndoStacks);
+      undoManager.off('stack-cleared', syncUndoStacks);
+      undoManager.destroy();
       yObjects.unobserveDeep(syncObjectsToState);
       provider.awareness.off('change', syncAwarenessToState);
       provider.destroy();
       void idb.destroy();
       ydoc.destroy();
+      undoManagerRef.current = null;
       providerRef.current = null;
       idbRef.current = null;
       docRef.current = null;
+      setProviderState(null);
+      setYdocState(null);
     };
   }, [boardId, token, user?.id, user?.name, myRole]);
+
+  const stopCapturing = useCallback(() => {
+    undoManagerRef.current?.stopCapturing();
+  }, []);
+
+  const undo = useCallback(() => {
+    if (!canEdit) return;
+    undoManagerRef.current?.undo();
+  }, [canEdit]);
+
+  const redo = useCallback(() => {
+    if (!canEdit) return;
+    undoManagerRef.current?.redo();
+  }, [canEdit]);
 
   const createObject = useCallback(
     (input: CreateObjectInput): string | null => {
       const ydoc = docRef.current;
-      if (!ydoc || !canMutate || !user) return null;
+      if (!ydoc || !canEdit || !user) return null;
 
-      const id = generateUuid();
+      const id = input.id ?? generateUuid();
       const now = Date.now();
       const type = input.type;
+      const defaults = OBJECT_DEFAULTS[type];
       const yObjects = ydoc.getMap<Y.Map<unknown>>('objects');
 
+      undoManagerRef.current?.stopCapturing();
       ydoc.transact(() => {
         const yObj = new Y.Map<unknown>();
         yObj.set('id', id);
         yObj.set('type', type);
-        yObj.set('x', input.x ?? Math.round(80 + Math.random() * 320));
-        yObj.set('y', input.y ?? Math.round(80 + Math.random() * 240));
-        yObj.set('w', input.w ?? DEFAULT_WIDTH[type]);
-        yObj.set('h', input.h ?? DEFAULT_HEIGHT[type]);
-        yObj.set('text', input.text ?? '');
-        yObj.set('color', input.color ?? DEFAULT_COLOR[type]);
+        yObj.set('x', Math.round(input.x ?? 100));
+        yObj.set('y', Math.round(input.y ?? 100));
+        yObj.set('w', Math.round(input.w ?? defaults.w));
+        yObj.set('h', Math.round(input.h ?? defaults.h));
+        yObj.set('text', input.text ?? defaults.defaultText);
+        yObj.set('color', input.color ?? defaults.color);
         yObj.set('fromId', input.fromId ?? null);
         yObj.set('toId', input.toId ?? null);
         yObj.set('points', input.points ?? null);
@@ -240,16 +347,17 @@ export function useBoardSync({
         yObj.set('updatedAt', now);
         yObjects.set(id, yObj);
       }, 'local');
+      undoManagerRef.current?.stopCapturing();
 
       return id;
     },
-    [canMutate, user]
+    [canEdit, user]
   );
 
   const updateObject = useCallback(
     (objectId: string, partial: Partial<Omit<BoardObject, 'id'>>) => {
       const ydoc = docRef.current;
-      if (!ydoc || !canMutate) return;
+      if (!ydoc || !canEdit) return;
 
       const yObjects = ydoc.getMap<Y.Map<unknown>>('objects');
       const yObj = yObjects.get(objectId);
@@ -264,23 +372,108 @@ export function useBoardSync({
         yObj.set('updatedAt', now);
       }, 'local');
     },
-    [canMutate]
+    [canEdit]
+  );
+
+  const updateObjectsBatch = useCallback(
+    (updates: BatchObjectUpdate[]) => {
+      const ydoc = docRef.current;
+      if (!ydoc || !canEdit || updates.length === 0) return;
+
+      const yObjects = ydoc.getMap<Y.Map<unknown>>('objects');
+      const now = Date.now();
+
+      ydoc.transact(() => {
+        for (const { id, changes } of updates) {
+          const yObj = yObjects.get(id);
+          if (!yObj) continue;
+          for (const [key, value] of Object.entries(changes)) {
+            if (key === 'id' || value === undefined) continue;
+            yObj.set(key, value);
+          }
+          yObj.set('updatedAt', now);
+        }
+      }, 'local');
+    },
+    [canEdit]
+  );
+
+  const deleteObjects = useCallback(
+    (ids: string[]) => {
+      const ydoc = docRef.current;
+      if (!ydoc || !canEdit || ids.length === 0) return;
+
+      const yObjects = ydoc.getMap<Y.Map<unknown>>('objects');
+      undoManagerRef.current?.stopCapturing();
+      ydoc.transact(() => {
+        for (const id of ids) {
+          if (yObjects.has(id)) {
+            yObjects.delete(id);
+          }
+        }
+      }, 'local');
+      undoManagerRef.current?.stopCapturing();
+    },
+    [canEdit]
   );
 
   const deleteObject = useCallback(
     (objectId: string) => {
-      const ydoc = docRef.current;
-      if (!ydoc || !canMutate) return;
-
-      const yObjects = ydoc.getMap<Y.Map<unknown>>('objects');
-      if (!yObjects.has(objectId)) return;
-
-      ydoc.transact(() => {
-        yObjects.delete(objectId);
-      }, 'local');
+      deleteObjects([objectId]);
     },
-    [canMutate]
+    [deleteObjects]
   );
+
+  const updateCursor = useCallback(
+    (worldPos: { x: number; y: number } | null) => {
+      const provider = providerRef.current;
+      if (!provider) return;
+
+      const rounded =
+        worldPos !== null
+          ? { x: Math.round(worldPos.x), y: Math.round(worldPos.y) }
+          : null;
+
+      const now = performance.now();
+      const elapsed = now - lastCursorSentAtRef.current;
+
+      if (elapsed >= CURSOR_THROTTLE_MS || rounded === null) {
+        if (cursorTimerRef.current !== null) {
+          window.clearTimeout(cursorTimerRef.current);
+          cursorTimerRef.current = null;
+        }
+        pendingCursorRef.current = undefined;
+        lastCursorSentAtRef.current = now;
+        provider.awareness.setLocalStateField('cursor', rounded);
+      } else {
+        pendingCursorRef.current = rounded;
+        if (cursorTimerRef.current === null) {
+          cursorTimerRef.current = window.setTimeout(() => {
+            cursorTimerRef.current = null;
+            if (pendingCursorRef.current !== undefined && providerRef.current) {
+              lastCursorSentAtRef.current = performance.now();
+              providerRef.current.awareness.setLocalStateField(
+                'cursor',
+                pendingCursorRef.current
+              );
+              pendingCursorRef.current = undefined;
+            }
+          }, CURSOR_THROTTLE_MS - elapsed);
+        }
+      }
+    },
+    []
+  );
+
+  const updateSelection = useCallback((selectedIds: string[]) => {
+    const provider = providerRef.current;
+    if (!provider) return;
+
+    const key = selectedIds.join(',');
+    if (key === lastSelectedIdsKeyRef.current) return;
+    lastSelectedIdsKeyRef.current = key;
+    provider.awareness.setLocalStateField('selectedIds', selectedIds);
+  }, []);
 
   const toggleOfflineSimulation = useCallback(() => {
     const provider = providerRef.current;
@@ -298,15 +491,28 @@ export function useBoardSync({
   }, [isSimulatedOffline]);
 
   return {
+    ydoc: ydocState,
+    provider: providerState,
     objects,
     connectionStatus,
     isIndexedDbSynced,
     onlineUsers,
+    remotePresences,
     isSimulatedOffline,
-    canMutate,
+    canEdit,
+    canMutate: canEdit,
+    canUndo: canEdit && canUndoState,
+    canRedo: canEdit && canRedoState,
+    undo,
+    redo,
+    stopCapturing,
     createObject,
     updateObject,
+    updateObjectsBatch,
     deleteObject,
+    deleteObjects,
+    updateCursor,
+    updateSelection,
     toggleOfflineSimulation,
   };
 }

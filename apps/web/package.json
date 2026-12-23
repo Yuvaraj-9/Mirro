@@ -1,7 +1,7 @@
 {
   "name": "mirro-web",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -9,9 +9,11 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "konva": "^9.3.16",
     "lucide-react": "^0.460.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
+    "react-konva": "^18.2.10",
     "react-router-dom": "^6.28.0",
     "y-indexeddb": "^9.0.12",
     "y-websocket": "^2.0.4",
