@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type Konva from 'konva';
-import { Arrow, Group, Layer, Line, Rect, Stage, Text, Transformer } from 'react-konva';
+import {
+  Arrow,
+  Group,
+  Layer,
+  Line,
+  Rect,
+  Stage,
+  Text,
+  Transformer,
+} from 'react-konva';
 import type {
   BoardObject,
   BoardObjectType,
@@ -26,12 +35,20 @@ import { CanvasToolbar } from './CanvasToolbar';
 import { PropertiesBar } from './PropertiesBar';
 import { ZoomControls } from './ZoomControls';
 
+export interface FocusObjectRequest {
+  objectId: string;
+  nonce: number;
+}
+
 interface BoardCanvasProps {
   objects: BoardObject[];
   remotePresences: RemotePresence[];
   canEdit: boolean;
+  canComment: boolean;
   canUndo: boolean;
   canRedo: boolean;
+  unresolvedCountsByObjectId: Record<string, number>;
+  focusObjectRequest: FocusObjectRequest | null;
   onUndo: () => void;
   onRedo: () => void;
   onStopCapturing: () => void;
@@ -44,6 +61,8 @@ interface BoardCanvasProps {
   onDeleteObjects: (ids: string[]) => void;
   onUpdateCursor: (worldPos: { x: number; y: number } | null) => void;
   onUpdateSelection: (selectedIds: string[]) => void;
+  onSelectionIdsChange?: (selectedIds: string[]) => void;
+  onOpenObjectComments: (objectId: string) => void;
 }
 
 interface MarqueeBox {
@@ -82,7 +101,13 @@ const TRANSFORMER_ANCHORS = [
 ];
 
 const TRANSFORMER_BOUND_BOX_FUNC = <
-  T extends { x: number; y: number; width: number; height: number; rotation: number }
+  T extends {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    rotation: number;
+  }
 >(
   oldBox: T,
   newBox: T
@@ -110,7 +135,6 @@ function findContainingFrameId(
   frames: BoardObject[],
   excludeId?: string
 ): string | null {
-  // Prefer topmost frame (reverse zIndex order)
   for (let i = frames.length - 1; i >= 0; i--) {
     const f = frames[i];
     if (f.id === excludeId) continue;
@@ -146,8 +170,11 @@ export function BoardCanvas({
   objects,
   remotePresences,
   canEdit,
+  canComment,
   canUndo,
   canRedo,
+  unresolvedCountsByObjectId,
+  focusObjectRequest,
   onUndo,
   onRedo,
   onStopCapturing,
@@ -157,6 +184,8 @@ export function BoardCanvas({
   onDeleteObjects,
   onUpdateCursor,
   onUpdateSelection,
+  onSelectionIdsChange,
+  onOpenObjectComments,
 }: BoardCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<Konva.Stage>(null);
@@ -178,7 +207,9 @@ export function BoardCanvas({
   const [editingId, setEditingId] = useState<string | null>(null);
 
   const [marquee, setMarquee] = useState<MarqueeBox | null>(null);
-  const [connectorDraft, setConnectorDraft] = useState<ConnectorDraft | null>(null);
+  const [connectorDraft, setConnectorDraft] = useState<ConnectorDraft | null>(
+    null
+  );
   const [liveDragOverrides, setLiveDragOverrides] = useState<
     Record<string, { x: number; y: number }>
   >({});
@@ -226,12 +257,13 @@ export function BoardCanvas({
     }
   }, [objects, editingId]);
 
-  // Broadcast selection changes to Yjs Awareness
+  // Broadcast selection changes to Yjs Awareness & parent page
   useEffect(() => {
     onUpdateSelection(selectedIds);
-  }, [selectedIds, onUpdateSelection]);
+    onSelectionIdsChange?.(selectedIds);
+  }, [selectedIds, onUpdateSelection, onSelectionIdsChange]);
 
-  // Merge live drag overrides for silky 60fps local co-dragging of multi-select, frames & connectors
+  // Merge live drag overrides for 60fps local co-dragging
   const displayObjects = useMemo(() => {
     const hasOverrides = Object.keys(liveDragOverrides).length > 0;
     if (!hasOverrides) return objects;
@@ -241,6 +273,7 @@ export function BoardCanvas({
     });
   }, [objects, liveDragOverrides]);
 
+  // Complete board map (all objects, unculled) for connectors, marquee & fit-to-content
   const displayObjectsById = useMemo(() => {
     const map = new Map<string, BoardObject>();
     for (const obj of displayObjects) {
@@ -249,8 +282,8 @@ export function BoardCanvas({
     return map;
   }, [displayObjects]);
 
-  // Partition render order: 1) frames -> 2) connectors -> 3) other shapes
-  const { frames, connectors, shapes } = useMemo(() => {
+  // All frames & shapes (for hit-testing & parenting)
+  const { allFrames, allConnectors, allShapes } = useMemo(() => {
     const f: BoardObject[] = [];
     const c: BoardObject[] = [];
     const s: BoardObject[] = [];
@@ -259,8 +292,106 @@ export function BoardCanvas({
       else if (obj.type === 'connector') c.push(obj);
       else s.push(obj);
     }
-    return { frames: f, connectors: c, shapes: s };
+    return { allFrames: f, allConnectors: c, allShapes: s };
   }, [displayObjects]);
+
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+  // 2,000-Object Viewport Culling (300px screen-space buffer around visible viewport)
+  const { visibleFrames, visibleConnectors, visibleShapes, visibleCount } =
+    useMemo(() => {
+      const scale = viewport.scale;
+      const pad = 300 / scale;
+      const minX = -viewport.x / scale - pad;
+      const maxX = (containerSize.width - viewport.x) / scale + pad;
+      const minY = -viewport.y / scale - pad;
+      const maxY = (containerSize.height - viewport.y) / scale + pad;
+
+      const isBoxVisible = (obj: BoardObject, topExtra = 0) => {
+        if (selectedIdSet.has(obj.id) || obj.id === editingId) return true;
+        const right = obj.x + Math.max(30, obj.w || 100);
+        const bottom = obj.y + Math.max(24, obj.h || 60);
+        return (
+          right >= minX &&
+          obj.x <= maxX &&
+          bottom >= minY &&
+          obj.y - topExtra <= maxY
+        );
+      };
+
+      const vFrames = allFrames.filter((f) => isBoxVisible(f, 30));
+      const vShapes = allShapes.filter((s) => isBoxVisible(s, 14));
+
+      const vConnectors: Array<{
+        obj: BoardObject;
+        endpoints: [number, number, number, number];
+      }> = [];
+
+      for (const conn of allConnectors) {
+        const endpoints = resolveConnectorEndpoints(conn, displayObjectsById);
+        const [x1, y1, x2, y2] = endpoints;
+        const cMinX = Math.min(x1, x2);
+        const cMaxX = Math.max(x1, x2);
+        const cMinY = Math.min(y1, y2);
+        const cMaxY = Math.max(y1, y2);
+        const intersects =
+          selectedIdSet.has(conn.id) ||
+          conn.id === editingId ||
+          (cMaxX >= minX && cMinX <= maxX && cMaxY >= minY && cMinY <= maxY);
+
+        if (intersects) {
+          vConnectors.push({ obj: conn, endpoints });
+        }
+      }
+
+      return {
+        visibleFrames: vFrames,
+        visibleConnectors: vConnectors,
+        visibleShapes: vShapes,
+        visibleCount: vFrames.length + vConnectors.length + vShapes.length,
+      };
+    }, [
+      viewport,
+      containerSize,
+      allFrames,
+      allShapes,
+      allConnectors,
+      displayObjectsById,
+      selectedIdSet,
+      editingId,
+    ]);
+
+  // Dynamic Shadow Budget & Zoom Level-of-Detail (LOD)
+  const shadowsEnabled = visibleCount <= 250 && viewport.scale >= 0.35;
+  const showTextDetail = viewport.scale >= 0.22;
+
+  // Center & jump viewport onto a target object (from Comments or Notification Bell)
+  useEffect(() => {
+    if (!focusObjectRequest) return;
+    const target = displayObjectsById.get(focusObjectRequest.objectId);
+    if (!target) return;
+
+    setSelectedIds([target.id]);
+    let centerX = target.x + (target.w || 100) / 2;
+    let centerY = target.y + (target.h || 60) / 2;
+    if (target.type === 'connector') {
+      const [x1, y1, x2, y2] = resolveConnectorEndpoints(
+        target,
+        displayObjectsById
+      );
+      centerX = (x1 + x2) / 2;
+      centerY = (y1 + y2) / 2;
+    }
+
+    setViewport((prev) => {
+      const targetScale = clampScale(Math.max(0.85, Math.min(1.25, prev.scale)));
+      return {
+        scale: targetScale,
+        x: Math.round(containerSize.width / 2 - centerX * targetScale),
+        y: Math.round(containerSize.height / 2 - centerY * targetScale),
+      };
+    });
+  }, [focusObjectRequest, displayObjectsById, containerSize]);
 
   // Sync Konva Transformer attached nodes via stage.findOne('#' + id)
   useEffect(() => {
@@ -288,7 +419,7 @@ export function BoardCanvas({
     tr.nodes(attachedNodes);
     tr.forceUpdate();
     tr.getLayer()?.batchDraw();
-  }, [selectedIds, objects, displayObjectsById, canEdit, editingId]);
+  }, [selectedIds, objects, displayObjectsById, canEdit, editingId, visibleCount]);
 
   // Zoom helpers
   const zoomAtScreenPoint = useCallback(
@@ -342,7 +473,10 @@ export function BoardCanvas({
 
     for (const obj of objects) {
       if (obj.type === 'connector') {
-        const [x1, y1, x2, y2] = resolveConnectorEndpoints(obj, displayObjectsById);
+        const [x1, y1, x2, y2] = resolveConnectorEndpoints(
+          obj,
+          displayObjectsById
+        );
         minX = Math.min(minX, x1, x2);
         minY = Math.min(minY, y1, y2);
         maxX = Math.max(maxX, x1, x2);
@@ -366,7 +500,9 @@ export function BoardCanvas({
     const contentH = Math.max(100, maxY - minY);
     const availW = Math.max(200, containerSize.width - padding * 2);
     const availH = Math.max(200, containerSize.height - padding * 2);
-    const nextScale = clampScale(Math.min(1.5, availW / contentW, availH / contentH));
+    const nextScale = clampScale(
+      Math.min(1.5, availW / contentW, availH / contentH)
+    );
 
     const centerX = minX + contentW / 2;
     const centerY = minY + contentH / 2;
@@ -572,8 +708,11 @@ export function BoardCanvas({
     const pointer = stage.getPointerPosition();
     if (!pointer) return;
 
-    // Two-finger horizontal/vertical pan on trackpads if shiftKey or pure deltaX without ctrlKey
-    if (!e.evt.ctrlKey && Math.abs(e.evt.deltaX) > 0 && Math.abs(e.evt.deltaY) === 0) {
+    if (
+      !e.evt.ctrlKey &&
+      Math.abs(e.evt.deltaX) > 0 &&
+      Math.abs(e.evt.deltaY) === 0
+    ) {
       setViewport((prev) => ({
         ...prev,
         x: prev.x - e.evt.deltaX,
@@ -590,7 +729,7 @@ export function BoardCanvas({
     zoomAtScreenPoint(viewport.scale * zoomFactor, pointer.x, pointer.y);
   };
 
-  //Finalize Connector creation helper
+  // Finalize Connector creation helper
   const finalizeConnector = (
     draft: ConnectorDraft,
     endWorld: { x: number; y: number },
@@ -622,7 +761,7 @@ export function BoardCanvas({
     }
   };
 
-  // Stage MouseDown (Panning, Creation, Connector start/complete, Marquee start)
+  // Stage MouseDown
   const handleStageMouseDown = (
     e: Konva.KonvaEventObject<MouseEvent | TouchEvent>
   ) => {
@@ -633,11 +772,13 @@ export function BoardCanvas({
     if (!pointer) return;
 
     const mouseEvt = e.evt as MouseEvent;
-    const isMiddleClick = typeof mouseEvt.button === 'number' && mouseEvt.button === 1;
-    const isRightClick = typeof mouseEvt.button === 'number' && mouseEvt.button === 2;
+    const isMiddleClick =
+      typeof mouseEvt.button === 'number' && mouseEvt.button === 1;
+    const isRightClick =
+      typeof mouseEvt.button === 'number' && mouseEvt.button === 2;
     if (isRightClick) return;
 
-    // 1. Pan mode (Hand tool, Spacebar held, or Middle-mouse drag)
+    // 1. Pan mode
     if (isMiddleClick || isSpacePanning || activeTool === 'hand') {
       e.evt.preventDefault();
       panSessionRef.current = {
@@ -665,8 +806,8 @@ export function BoardCanvas({
       const hitShape = findTopmostShapeAtPoint(
         worldPos.x,
         worldPos.y,
-        shapes,
-        frames
+        allShapes,
+        allFrames
       );
 
       if (connectorDraft && connectorDraft.awaitingSecondClick) {
@@ -689,7 +830,7 @@ export function BoardCanvas({
       return;
     }
 
-    // 3. Shape / Frame / Text creation tools (click on empty canvas)
+    // 3. Shape / Frame / Text creation tools
     const clickedOnEmptyStage = e.target === stage;
     const creationTools: BoardObjectType[] = [
       'sticky',
@@ -703,7 +844,7 @@ export function BoardCanvas({
       canEdit &&
       (creationTools as string[]).includes(activeTool) &&
       (clickedOnEmptyStage ||
-        findTopmostShapeAtPoint(worldPos.x, worldPos.y, shapes, []) === null)
+        findTopmostShapeAtPoint(worldPos.x, worldPos.y, allShapes, []) === null)
     ) {
       const createType = activeTool as BoardObjectType;
       const defaults = OBJECT_DEFAULTS[createType];
@@ -711,7 +852,7 @@ export function BoardCanvas({
       const newY = Math.round(worldPos.y - defaults.h / 2);
       const parentId =
         createType !== 'frame'
-          ? findContainingFrameId(worldPos.x, worldPos.y, frames)
+          ? findContainingFrameId(worldPos.x, worldPos.y, allFrames)
           : null;
 
       const createdId = onCreateObject({
@@ -815,18 +956,15 @@ export function BoardCanvas({
       const hitShape = findTopmostShapeAtPoint(
         endWorld.x,
         endWorld.y,
-        shapes,
-        frames
+        allShapes,
+        allFrames
       );
       const dist = Math.hypot(
         endWorld.x - connectorDraft.startX,
         endWorld.y - connectorDraft.startY
       );
 
-      if (
-        (hitShape && hitShape.id !== connectorDraft.fromId) ||
-        dist >= 24
-      ) {
+      if ((hitShape && hitShape.id !== connectorDraft.fromId) || dist >= 24) {
         finalizeConnector(connectorDraft, endWorld, hitShape);
       } else {
         setConnectorDraft((prev) =>
@@ -882,13 +1020,17 @@ export function BoardCanvas({
     }
   };
 
-  // Object selection handler
+  // Stable handlers for React.memo ObjectNode & ConnectorNode
   const handleSelectObject = useCallback(
     (
       id: string,
       e: Konva.KonvaEventObject<MouseEvent | TouchEvent | Event>
     ) => {
-      if (activeTool === 'connector' || activeTool === 'hand' || isSpacePanning) {
+      if (
+        activeTool === 'connector' ||
+        activeTool === 'hand' ||
+        isSpacePanning
+      ) {
         return;
       }
       e.cancelBubble = true;
@@ -907,7 +1049,6 @@ export function BoardCanvas({
     [activeTool, isSpacePanning]
   );
 
-  // Double-click inline text editing
   const handleDoubleClickObject = useCallback(
     (id: string) => {
       if (!canEdit) return;
@@ -918,7 +1059,18 @@ export function BoardCanvas({
     [canEdit, onStopCapturing]
   );
 
-  // Multi-Select + Smart Frame Dragging
+  const handleMouseLeaveObject = useCallback((id: string) => {
+    setHoveredId((curr) => (curr === id ? null : curr));
+  }, []);
+
+  const handleOpenBadgeComments = useCallback(
+    (id: string) => {
+      setSelectedIds([id]);
+      onOpenObjectComments(id);
+    },
+    [onOpenObjectComments]
+  );
+
   const handleObjectDragStart = useCallback(
     (id: string) => {
       if (!canEdit) return;
@@ -929,13 +1081,15 @@ export function BoardCanvas({
         setSelectedIds([id]);
       }
 
-      const peerMap = new Map<string, { id: string; startX: number; startY: number }>();
+      const peerMap = new Map<
+        string,
+        { id: string; startX: number; startY: number }
+      >();
       for (const selId of activeSelection) {
         const o = displayObjectsById.get(selId);
         if (!o || o.type === 'connector') continue;
         peerMap.set(o.id, { id: o.id, startX: o.x, startY: o.y });
 
-        // Smart Frame Drag: include all non-frame children inside frame bounds or matching parentId
         if (o.type === 'frame') {
           for (const candidate of objects) {
             if (
@@ -948,10 +1102,7 @@ export function BoardCanvas({
             const cx = candidate.x + candidate.w / 2;
             const cy = candidate.y + candidate.h / 2;
             const insideBounds =
-              cx >= o.x &&
-              cx <= o.x + o.w &&
-              cy >= o.y &&
-              cy <= o.y + o.h;
+              cx >= o.x && cx <= o.x + o.w && cy >= o.y && cy <= o.y + o.h;
             if (insideBounds || candidate.parentId === o.id) {
               peerMap.set(candidate.id, {
                 id: candidate.id,
@@ -1026,7 +1177,7 @@ export function BoardCanvas({
         if (currentObj && currentObj.type !== 'frame') {
           const cx = nextX + currentObj.w / 2;
           const cy = nextY + currentObj.h / 2;
-          parentIdUpdate = findContainingFrameId(cx, cy, frames);
+          parentIdUpdate = findContainingFrameId(cx, cy, allFrames);
         }
 
         return {
@@ -1041,10 +1192,10 @@ export function BoardCanvas({
       onUpdateObjectsBatch(batch);
       onStopCapturing();
     },
-    [displayObjectsById, frames, onUpdateObjectsBatch, onStopCapturing]
+    [displayObjectsById, allFrames, onUpdateObjectsBatch, onStopCapturing]
   );
 
-  // Konva Transformer Scale-to-Dimension Normalization (single handler on Transformer)
+  // Konva Transformer Scale-to-Dimension Normalization
   const handleTransformStart = useCallback(() => {
     isTransformingRef.current = true;
     suppressStageClickRef.current = true;
@@ -1073,7 +1224,6 @@ export function BoardCanvas({
       const newX = Math.round(node.x());
       const newY = Math.round(node.y());
 
-      // Immediately reset scale BEFORE updating state
       node.scaleX(1);
       node.scaleY(1);
 
@@ -1090,18 +1240,20 @@ export function BoardCanvas({
     }
   }, [canEdit, displayObjectsById, onUpdateObjectsBatch, onStopCapturing]);
 
-  const editingObject = editingId ? displayObjectsById.get(editingId) ?? null : null;
+  const editingObject = editingId
+    ? displayObjectsById.get(editingId) ?? null
+    : null;
 
   const hoveredConnectorTargetId = useMemo(() => {
     if (!connectorDraft) return null;
     const hit = findTopmostShapeAtPoint(
       connectorDraft.currX,
       connectorDraft.currY,
-      shapes,
-      frames
+      allShapes,
+      allFrames
     );
     return hit && hit.id !== connectorDraft.fromId ? hit.id : null;
-  }, [connectorDraft, shapes, frames]);
+  }, [connectorDraft, allShapes, allFrames]);
 
   const activeSelectedColor = useMemo(() => {
     if (selectedIds.length === 0) return null;
@@ -1155,11 +1307,17 @@ export function BoardCanvas({
         selectedCount={selectedIds.length}
         activeColor={activeSelectedColor}
         canEdit={canEdit}
+        canComment={canComment}
         onSelectColor={handleSelectColor}
         onDuplicate={handleDuplicateSelected}
         onBringToFront={handleBringToFront}
         onSendToBack={handleSendToBack}
         onDelete={handleDeleteSelected}
+        onCommentSelected={() => {
+          if (selectedIds[0]) {
+            onOpenObjectComments(selectedIds[0]);
+          }
+        }}
       />
 
       {/* Connector Mode Hint Pill */}
@@ -1199,60 +1357,78 @@ export function BoardCanvas({
         }}
       >
         <Layer>
-          {/* 1. Frames first */}
-          {frames.map((frame) => (
+          {/* 1. Visible Frames first */}
+          {visibleFrames.map((frame) => (
             <ObjectNode
               key={frame.id}
               obj={frame}
-              isSelected={selectedIds.includes(frame.id)}
+              isSelected={selectedIdSet.has(frame.id)}
               isHovered={hoveredId === frame.id}
               isEditing={editingId === frame.id}
               isDraggable={isDraggableMode}
               isConnectorTarget={hoveredConnectorTargetId === frame.id}
+              shadowsEnabled={shadowsEnabled}
+              showTextDetail={showTextDetail}
+              unresolvedCommentCount={
+                unresolvedCountsByObjectId[frame.id] ?? 0
+              }
               onSelect={handleSelectObject}
               onDoubleClick={handleDoubleClickObject}
               onMouseEnter={setHoveredId}
-              onMouseLeave={(id) =>
-                setHoveredId((curr) => (curr === id ? null : curr))
-              }
+              onMouseLeave={handleMouseLeaveObject}
               onDragStart={handleObjectDragStart}
               onDragMove={handleObjectDragMove}
               onDragEnd={handleObjectDragEnd}
+              onOpenComments={handleOpenBadgeComments}
             />
           ))}
 
-          {/* 2. Connectors second */}
-          {connectors.map((conn) => (
+          {/* 2. Visible Connectors second */}
+          {visibleConnectors.map(({ obj: conn, endpoints }) => (
             <ConnectorNode
               key={conn.id}
-              obj={conn}
-              objectsById={displayObjectsById}
-              isSelected={selectedIds.includes(conn.id)}
+              id={conn.id}
+              color={conn.color}
+              text={conn.text}
+              x1={endpoints[0]}
+              y1={endpoints[1]}
+              x2={endpoints[2]}
+              y2={endpoints[3]}
+              isSelected={selectedIdSet.has(conn.id)}
               isEditing={editingId === conn.id}
+              showTextDetail={showTextDetail}
+              unresolvedCommentCount={
+                unresolvedCountsByObjectId[conn.id] ?? 0
+              }
               onSelect={handleSelectObject}
               onDoubleClick={handleDoubleClickObject}
+              onOpenComments={handleOpenBadgeComments}
             />
           ))}
 
-          {/* 3. Shapes (sticky, rect, ellipse, text) sorted by zIndex */}
-          {shapes.map((shape) => (
+          {/* 3. Visible Shapes (sticky, rect, ellipse, text) sorted by zIndex */}
+          {visibleShapes.map((shape) => (
             <ObjectNode
               key={shape.id}
               obj={shape}
-              isSelected={selectedIds.includes(shape.id)}
+              isSelected={selectedIdSet.has(shape.id)}
               isHovered={hoveredId === shape.id}
               isEditing={editingId === shape.id}
               isDraggable={isDraggableMode}
               isConnectorTarget={hoveredConnectorTargetId === shape.id}
+              shadowsEnabled={shadowsEnabled}
+              showTextDetail={showTextDetail}
+              unresolvedCommentCount={
+                unresolvedCountsByObjectId[shape.id] ?? 0
+              }
               onSelect={handleSelectObject}
               onDoubleClick={handleDoubleClickObject}
               onMouseEnter={setHoveredId}
-              onMouseLeave={(id) =>
-                setHoveredId((curr) => (curr === id ? null : curr))
-              }
+              onMouseLeave={handleMouseLeaveObject}
               onDragStart={handleObjectDragStart}
               onDragMove={handleObjectDragMove}
               onDragEnd={handleObjectDragEnd}
+              onOpenComments={handleOpenBadgeComments}
             />
           ))}
 
@@ -1276,6 +1452,7 @@ export function BoardCanvas({
                       stroke={remote.user.color}
                       strokeWidth={4 * invScale}
                       dash={[6 * invScale, 4 * invScale]}
+                      perfectDrawEnabled={false}
                     />
                   );
                 }
@@ -1295,6 +1472,7 @@ export function BoardCanvas({
                       strokeWidth={2 * invScale}
                       dash={[6 * invScale, 4 * invScale]}
                       cornerRadius={8 * invScale}
+                      perfectDrawEnabled={false}
                     />
                     <Rect
                       x={target.x - 4 * invScale}
@@ -1303,6 +1481,7 @@ export function BoardCanvas({
                       height={tagHeight}
                       fill={remote.user.color}
                       cornerRadius={4 * invScale}
+                      perfectDrawEnabled={false}
                     />
                     <Text
                       x={target.x + 2 * invScale}
@@ -1312,6 +1491,7 @@ export function BoardCanvas({
                       fontStyle="bold"
                       fontFamily="Inter, system-ui, sans-serif"
                       fill="#FFFFFF"
+                      perfectDrawEnabled={false}
                     />
                   </Group>
                 );
@@ -1335,6 +1515,7 @@ export function BoardCanvas({
               pointerLength={10 / viewport.scale}
               pointerWidth={10 / viewport.scale}
               listening={false}
+              perfectDrawEnabled={false}
             />
           )}
 
@@ -1349,6 +1530,7 @@ export function BoardCanvas({
               stroke="#3B82F6"
               strokeWidth={1.5 / viewport.scale}
               listening={false}
+              perfectDrawEnabled={false}
             />
           )}
 
@@ -1397,6 +1579,7 @@ export function BoardCanvas({
       {/* Bottom-Right Undo/Redo & Zoom Controls */}
       <ZoomControls
         scale={viewport.scale}
+        visibleCount={visibleCount}
         objectCount={objects.length}
         canEdit={canEdit}
         canUndo={canUndo}

@@ -10,5 +10,6 @@ import java.util.UUID;
 
 public interface WorkspaceMemberRepository extends JpaRepository<WorkspaceMemberEntity, WorkspaceMemberId> {
     List<WorkspaceMemberEntity> findByIdUserIdOrderByJoinedAtAsc(UUID userId);
+    List<WorkspaceMemberEntity> findByIdWorkspaceId(UUID workspaceId);
     Optional<WorkspaceMemberEntity> findByIdWorkspaceIdAndIdUserId(UUID workspaceId, UUID userId);
 }

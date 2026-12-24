@@ -1,3 +1,4 @@
+import React from 'react';
 import type Konva from 'konva';
 import { Arrow, Circle, Group, Rect, Text } from 'react-konva';
 import type { BoardObject } from '../../types/api';
@@ -82,40 +83,55 @@ export function resolveConnectorEndpoints(
 }
 
 interface ConnectorNodeProps {
-  obj: BoardObject;
-  objectsById: Map<string, BoardObject>;
+  id: string;
+  color: string;
+  text: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
   isSelected: boolean;
   isEditing: boolean;
+  showTextDetail: boolean;
+  unresolvedCommentCount: number;
   onSelect: (
     id: string,
     e: Konva.KonvaEventObject<MouseEvent | TouchEvent | Event>
   ) => void;
   onDoubleClick: (id: string) => void;
+  onOpenComments: (id: string) => void;
 }
 
-export function ConnectorNode({
-  obj,
-  objectsById,
+function ConnectorNodeComponent({
+  id,
+  color,
+  text,
+  x1,
+  y1,
+  x2,
+  y2,
   isSelected,
   isEditing,
+  showTextDetail,
+  unresolvedCommentCount,
   onSelect,
   onDoubleClick,
+  onOpenComments,
 }: ConnectorNodeProps) {
-  const [x1, y1, x2, y2] = resolveConnectorEndpoints(obj, objectsById);
-  const stroke = obj.color || '#64748B';
+  const stroke = color || '#64748B';
   const midX = (x1 + x2) / 2;
   const midY = (y1 + y2) / 2;
-  const hasLabel = Boolean(obj.text && obj.text.trim().length > 0);
+  const hasLabel = Boolean(text && text.trim().length > 0);
   const labelWidth = hasLabel
-    ? Math.min(200, Math.max(56, obj.text.trim().length * 7.5 + 18))
+    ? Math.min(200, Math.max(56, text.trim().length * 7.5 + 18))
     : 0;
 
   return (
     <Group
-      onClick={(e) => onSelect(obj.id, e)}
-      onTap={(e) => onSelect(obj.id, e)}
-      onDblClick={() => onDoubleClick(obj.id)}
-      onDblTap={() => onDoubleClick(obj.id)}
+      onClick={(e) => onSelect(id, e)}
+      onTap={(e) => onSelect(id, e)}
+      onDblClick={() => onDoubleClick(id)}
+      onDblTap={() => onDoubleClick(id)}
     >
       {isSelected && (
         <Arrow
@@ -127,6 +143,8 @@ export function ConnectorNode({
           pointerLength={11}
           pointerWidth={11}
           listening={false}
+          perfectDrawEnabled={false}
+          shadowForStrokeEnabled={false}
         />
       )}
 
@@ -140,6 +158,8 @@ export function ConnectorNode({
         pointerWidth={10}
         lineCap="round"
         lineJoin="round"
+        perfectDrawEnabled={false}
+        shadowForStrokeEnabled={false}
       />
 
       {isSelected && (
@@ -152,6 +172,7 @@ export function ConnectorNode({
             stroke="#2563EB"
             strokeWidth={2}
             listening={false}
+            perfectDrawEnabled={false}
           />
           <Circle
             x={x2}
@@ -161,11 +182,12 @@ export function ConnectorNode({
             stroke="#2563EB"
             strokeWidth={2}
             listening={false}
+            perfectDrawEnabled={false}
           />
         </>
       )}
 
-      {hasLabel && !isEditing && (
+      {hasLabel && !isEditing && (showTextDetail || isSelected) && (
         <Group x={midX - labelWidth / 2} y={midY - 12}>
           <Rect
             width={labelWidth}
@@ -174,24 +196,66 @@ export function ConnectorNode({
             stroke={isSelected ? '#2563EB' : '#CBD5E1'}
             strokeWidth={1}
             cornerRadius={6}
-            shadowColor="rgba(15, 23, 42, 0.08)"
-            shadowBlur={4}
+            perfectDrawEnabled={false}
+            shadowForStrokeEnabled={false}
           />
           <Text
             x={6}
             y={5}
             width={labelWidth - 12}
             height={16}
-            text={obj.text}
+            text={text}
             fontSize={12}
             fontFamily="Inter, system-ui, sans-serif"
             fill="#1E293B"
             align="center"
             ellipsis={true}
             wrap="none"
+            listening={false}
+            perfectDrawEnabled={false}
+          />
+        </Group>
+      )}
+
+      {unresolvedCommentCount > 0 && (
+        <Group
+          x={midX + labelWidth / 2 + 4}
+          y={midY - 10}
+          onClick={(e) => {
+            e.cancelBubble = true;
+            onOpenComments(id);
+          }}
+          onTap={(e) => {
+            e.cancelBubble = true;
+            onOpenComments(id);
+          }}
+        >
+          <Rect
+            width={22}
+            height={20}
+            fill="#2563EB"
+            stroke="#FFFFFF"
+            strokeWidth={1.5}
+            cornerRadius={10}
+            perfectDrawEnabled={false}
+          />
+          <Text
+            x={0}
+            y={4}
+            width={22}
+            height={14}
+            text={String(unresolvedCommentCount)}
+            fontSize={11}
+            fontStyle="bold"
+            fill="#FFFFFF"
+            align="center"
+            listening={false}
+            perfectDrawEnabled={false}
           />
         </Group>
       )}
     </Group>
   );
 }
+
+export const ConnectorNode = React.memo(ConnectorNodeComponent);

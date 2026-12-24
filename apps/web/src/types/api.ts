@@ -94,3 +94,69 @@ export interface JoinShareLinkResponse {
   boardId: string;
   role: BoardRole;
 }
+
+// --- Day 4: Version History, Comments, Notifications & Live Board Events ---
+export interface BoardVersion {
+  id: string;
+  boardId: string;
+  label: string;
+  createdBy: string | null;
+  createdByName: string;
+  createdAt: string;
+}
+
+export interface RestoreVersionResponse {
+  restored: boolean;
+  versionId: string;
+  label: string;
+}
+
+export interface BoardComment {
+  id: string;
+  boardId: string;
+  objectId: string | null;
+  parentId: string | null;
+  authorId: string;
+  authorName: string;
+  authorEmail: string;
+  content: string;
+  resolved: boolean;
+  createdAt: string;
+  mentionedUserIds?: string[];
+}
+
+export interface AppNotification {
+  id: string;
+  boardId: string;
+  boardTitle: string;
+  commentId: string | null;
+  objectId: string | null;
+  message: string;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export interface NotificationListResponse {
+  notifications: AppNotification[];
+  unreadCount: number;
+}
+
+export interface BoardEvent {
+  type:
+    | 'VERSION_CREATED'
+    | 'VERSION_RESTORED'
+    | 'COMMENT_CREATED'
+    | 'COMMENT_UPDATED'
+    | 'COMMENT_DELETED'
+    | string;
+  boardId?: string;
+  versionId?: string;
+  label?: string;
+  versionLabel?: string | null;
+  restoredBy?: string | null;
+  comment?: BoardComment;
+  commentId?: string;
+  resolved?: boolean;
+  notifiedUserIds?: string[];
+  [extraKey: string]: unknown;
+}

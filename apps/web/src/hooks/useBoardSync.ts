@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import * as Y from 'yjs';
 import { WebsocketProvider } from 'y-websocket';
 import { IndexeddbPersistence } from 'y-indexeddb';
+import * as decoding from 'lib0/decoding';
 import type {
+  BoardEvent,
   BoardObject,
   BoardObjectType,
   BoardRole,
@@ -31,6 +33,7 @@ const PRESENCE_PALETTE = [
 ];
 
 const CURSOR_THROTTLE_MS = 40;
+const MESSAGE_BOARD_EVENT = 101;
 
 export function deterministicColor(id: string): string {
   let hash = 0;
@@ -56,6 +59,7 @@ interface UseBoardSyncParams {
   token: string | null;
   user: User | null;
   myRole: BoardRole | null;
+  onBoardEvent?: (event: BoardEvent) => void;
 }
 
 export interface CreateObjectInput {
@@ -90,7 +94,12 @@ export function useBoardSync({
   token,
   user,
   myRole,
+  onBoardEvent,
 }: UseBoardSyncParams) {
+  const onBoardEventRef = useRef<((event: BoardEvent) => void) | undefined>(
+    onBoardEvent
+  );
+  onBoardEventRef.current = onBoardEvent;
   const [objects, setObjects] = useState<BoardObject[]>([]);
   const [connectionStatus, setConnectionStatus] =
     useState<ConnectionStatus>('connecting');
@@ -190,6 +199,17 @@ export function useBoardSync({
     });
     providerRef.current = provider;
     setProviderState(provider);
+
+    // Register custom MESSAGE_BOARD_EVENT (101) handler for live comments, notifications & version restores
+    provider.messageHandlers[MESSAGE_BOARD_EVENT] = (_encoder, decoder) => {
+      try {
+        const raw = decoding.readVarString(decoder);
+        const evt = JSON.parse(raw) as BoardEvent;
+        onBoardEventRef.current?.(evt);
+      } catch (err) {
+        console.error('[useBoardSync] Failed decoding board event 101:', err);
+      }
+    };
 
     provider.on(
       'status',

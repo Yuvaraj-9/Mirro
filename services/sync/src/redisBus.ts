@@ -1,18 +1,25 @@
 import { Redis } from 'ioredis';
 import { config } from './config';
 
-interface RedisEnvelope {
+interface BinaryRedisEnvelope {
   instanceId: string;
   data: string; // base64-encoded binary payload
 }
 
-type ChannelHandler = (payload: Uint8Array) => void;
+interface EventRedisEnvelope {
+  instanceId: string;
+  payload: Record<string, unknown>;
+}
+
+type BinaryChannelHandler = (payload: Uint8Array) => void;
+type EventChannelHandler = (payload: Record<string, unknown>) => void;
 
 export class RedisSyncBus {
   private readonly pub: Redis;
   private readonly sub: Redis;
-  private readonly updateHandlers = new Map<string, ChannelHandler>();
-  private readonly awarenessHandlers = new Map<string, ChannelHandler>();
+  private readonly updateHandlers = new Map<string, BinaryChannelHandler>();
+  private readonly awarenessHandlers = new Map<string, BinaryChannelHandler>();
+  private readonly eventHandlers = new Map<string, EventChannelHandler>();
 
   constructor() {
     this.pub = new Redis(config.REDIS_URL, { maxRetriesPerRequest: null });
@@ -20,16 +27,29 @@ export class RedisSyncBus {
 
     this.sub.on('message', (channel: string, rawMessage: string) => {
       try {
-        const envelope = JSON.parse(rawMessage) as RedisEnvelope;
+        // Channel format: mirro:board:<boardId>:(updates|awareness|events)
+        const match = /^mirro:board:([^:]+):(updates|awareness|events)$/.exec(
+          channel
+        );
+        if (!match) return;
+        const [, boardId, kind] = match;
+
+        if (kind === 'events') {
+          const envelope = JSON.parse(rawMessage) as EventRedisEnvelope;
+          if (!envelope || envelope.instanceId === config.INSTANCE_ID) {
+            return;
+          }
+          if (envelope.payload && typeof envelope.payload === 'object') {
+            this.eventHandlers.get(boardId)?.(envelope.payload);
+          }
+          return;
+        }
+
+        const envelope = JSON.parse(rawMessage) as BinaryRedisEnvelope;
         if (!envelope || envelope.instanceId === config.INSTANCE_ID) {
           return;
         }
         const bytes = new Uint8Array(Buffer.from(envelope.data, 'base64'));
-
-        // Channel format: mirro:board:<boardId>:updates | mirro:board:<boardId>:awareness
-        const match = /^mirro:board:([^:]+):(updates|awareness)$/.exec(channel);
-        if (!match) return;
-        const [, boardId, kind] = match;
 
         if (kind === 'updates') {
           this.updateHandlers.get(boardId)?.(bytes);
@@ -37,7 +57,11 @@ export class RedisSyncBus {
           this.awarenessHandlers.get(boardId)?.(bytes);
         }
       } catch (err) {
-        console.error('[RedisSyncBus] Failed to parse message on channel', channel, err);
+        console.error(
+          '[RedisSyncBus] Failed to parse message on channel',
+          channel,
+          err
+        );
       }
     });
   }
@@ -50,30 +74,39 @@ export class RedisSyncBus {
     return `mirro:board:${boardId}:awareness`;
   }
 
+  private eventsChannel(boardId: string): string {
+    return `mirro:board:${boardId}:events`;
+  }
+
   async subscribeBoard(
     boardId: string,
-    onRemoteUpdate: ChannelHandler,
-    onRemoteAwareness: ChannelHandler
+    onRemoteUpdate: BinaryChannelHandler,
+    onRemoteAwareness: BinaryChannelHandler,
+    onRemoteEvent: EventChannelHandler
   ): Promise<void> {
     this.updateHandlers.set(boardId, onRemoteUpdate);
     this.awarenessHandlers.set(boardId, onRemoteAwareness);
+    this.eventHandlers.set(boardId, onRemoteEvent);
     await this.sub.subscribe(
       this.updatesChannel(boardId),
-      this.awarenessChannel(boardId)
+      this.awarenessChannel(boardId),
+      this.eventsChannel(boardId)
     );
   }
 
   async unsubscribeBoard(boardId: string): Promise<void> {
     this.updateHandlers.delete(boardId);
     this.awarenessHandlers.delete(boardId);
+    this.eventHandlers.delete(boardId);
     await this.sub.unsubscribe(
       this.updatesChannel(boardId),
-      this.awarenessChannel(boardId)
+      this.awarenessChannel(boardId),
+      this.eventsChannel(boardId)
     );
   }
 
   publishUpdate(boardId: string, update: Uint8Array): void {
-    const envelope: RedisEnvelope = {
+    const envelope: BinaryRedisEnvelope = {
       instanceId: config.INSTANCE_ID,
       data: Buffer.from(update).toString('base64'),
     };
@@ -85,7 +118,7 @@ export class RedisSyncBus {
   }
 
   publishAwareness(boardId: string, awarenessUpdate: Uint8Array): void {
-    const envelope: RedisEnvelope = {
+    const envelope: BinaryRedisEnvelope = {
       instanceId: config.INSTANCE_ID,
       data: Buffer.from(awarenessUpdate).toString('base64'),
     };
@@ -93,6 +126,18 @@ export class RedisSyncBus {
       .publish(this.awarenessChannel(boardId), JSON.stringify(envelope))
       .catch((err) => {
         console.error('[RedisSyncBus] Failed to publish awareness', err);
+      });
+  }
+
+  publishEvent(boardId: string, payload: Record<string, unknown>): void {
+    const envelope: EventRedisEnvelope = {
+      instanceId: config.INSTANCE_ID,
+      payload,
+    };
+    this.pub
+      .publish(this.eventsChannel(boardId), JSON.stringify(envelope))
+      .catch((err) => {
+        console.error('[RedisSyncBus] Failed to publish board event', err);
       });
   }
 

@@ -1,6 +1,7 @@
 import http from 'node:http';
 import express, { Request, Response, NextFunction } from 'express';
 import { WebSocketServer, WebSocket, RawData } from 'ws';
+import * as Y from 'yjs';
 import * as syncProtocol from 'y-protocols/sync';
 import * as awarenessProtocol from 'y-protocols/awareness';
 import * as encoding from 'lib0/encoding';
@@ -20,6 +21,7 @@ import {
   encodeSyncStep1,
   MESSAGE_AI_BATCH,
   MESSAGE_AWARENESS,
+  MESSAGE_BOARD_EVENT,
   MESSAGE_SYNC,
 } from './protocol';
 import {
@@ -35,7 +37,7 @@ const redisBus = new RedisSyncBus();
 const boardManager = new BoardManager(persistence, redisBus);
 
 const app = express();
-app.use(express.json({ limit: '2mb' }));
+app.use(express.json({ limit: '25mb' }));
 
 // Public health check
 app.get('/health', (_req: Request, res: Response) => {
@@ -124,6 +126,71 @@ app.post(
   }
 );
 
+// POST /internal/boards/:boardId/objects/bulk
+app.post(
+  '/internal/boards/:boardId/objects/bulk',
+  async (req: Request, res: Response) => {
+    const { boardId } = req.params;
+    if (!isValidUuid(boardId)) {
+      res.status(400).json({ error: 'Invalid boardId UUID', status: 400 });
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      objects?: unknown;
+      compactImmediately?: boolean;
+    };
+    if (!Array.isArray(body.objects)) {
+      res.status(400).json({ error: 'objects array is required', status: 400 });
+      return;
+    }
+
+    const builtBatch: Array<{ id: string; yObj: Y.Map<unknown> }> = [];
+    for (const rawItem of body.objects) {
+      if (!rawItem || typeof rawItem !== 'object') {
+        res.status(400).json({ error: 'Invalid object entry in bulk array', status: 400 });
+        return;
+      }
+      const item = rawItem as Record<string, unknown>;
+      if (!isValidObjectType(item.type)) {
+        res.status(400).json({
+          error: `Invalid object type '${String(item.type)}'. Allowed: ${VALID_OBJECT_TYPES.join(', ')}`,
+          status: 400,
+        });
+        return;
+      }
+      builtBatch.push(buildYObjectFromPayload(item));
+    }
+
+    try {
+      const room = await boardManager.getOrLoadRoom(boardId);
+      const yObjects = getObjectsMap(room.doc);
+
+      if (builtBatch.length > 0) {
+        room.doc.transact(() => {
+          for (const { id, yObj } of builtBatch) {
+            yObjects.set(id, yObj);
+          }
+        }, 'rest-api');
+      }
+
+      if (body.compactImmediately) {
+        await boardManager.compactRoomNow(room);
+      } else {
+        await room.waitForPendingWrites();
+      }
+
+      res.status(201).json({
+        created: builtBatch.length,
+        totalObjects: yObjects.size,
+      });
+    } catch (err) {
+      console.error('[InternalBridge] POST bulk objects failed:', err);
+      res.status(500).json({ error: 'Failed to bulk create board objects', status: 500 });
+    }
+  }
+);
+
 // PATCH /internal/boards/:boardId/objects/:objectId
 app.patch(
   '/internal/boards/:boardId/objects/:objectId',
@@ -201,6 +268,147 @@ app.delete(
   }
 );
 
+// GET /internal/boards/:boardId/snapshot
+app.get(
+  '/internal/boards/:boardId/snapshot',
+  async (req: Request, res: Response) => {
+    const { boardId } = req.params;
+    if (!isValidUuid(boardId)) {
+      res.status(400).json({ error: 'Invalid boardId UUID', status: 400 });
+      return;
+    }
+
+    try {
+      const room = await boardManager.getOrLoadRoom(boardId);
+      const bytes = Y.encodeStateAsUpdate(room.doc);
+      const yObjects = getObjectsMap(room.doc);
+      res.status(200).json({
+        snapshotBase64: Buffer.from(bytes).toString('base64'),
+        objectCount: yObjects.size,
+      });
+    } catch (err) {
+      console.error('[InternalBridge] GET snapshot failed:', err);
+      res.status(500).json({ error: 'Failed to encode board snapshot', status: 500 });
+    }
+  }
+);
+
+// POST /internal/boards/:boardId/restore (Live Forward CRDT Diff Restore)
+app.post(
+  '/internal/boards/:boardId/restore',
+  async (req: Request, res: Response) => {
+    const { boardId } = req.params;
+    if (!isValidUuid(boardId)) {
+      res.status(400).json({ error: 'Invalid boardId UUID', status: 400 });
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      snapshotBase64?: unknown;
+      restoredBy?: string;
+      versionLabel?: string;
+    };
+    if (typeof body.snapshotBase64 !== 'string') {
+      res.status(400).json({ error: 'snapshotBase64 string is required', status: 400 });
+      return;
+    }
+
+    const tempDoc = new Y.Doc();
+    try {
+      const targetBytes = new Uint8Array(
+        Buffer.from(body.snapshotBase64, 'base64')
+      );
+      if (targetBytes.byteLength > 0) {
+        Y.applyUpdate(tempDoc, targetBytes);
+      }
+
+      const targetObjects = getObjectsMap(tempDoc);
+      const room = await boardManager.getOrLoadRoom(boardId);
+      const liveObjects = getObjectsMap(room.doc);
+
+      room.doc.transact(() => {
+        // 1. Delete objects present in live doc that do not exist in target snapshot
+        for (const existingId of Array.from(liveObjects.keys())) {
+          if (!targetObjects.has(existingId)) {
+            liveObjects.delete(existingId);
+          }
+        }
+
+        // 2. Upsert every object from target snapshot as a clean nested Y.Map
+        targetObjects.forEach((targetEntry, id) => {
+          const plain =
+            targetEntry instanceof Y.Map
+              ? (targetEntry.toJSON() as Record<string, unknown>)
+              : (targetEntry as unknown as Record<string, unknown>);
+
+          const existingMap = liveObjects.get(id);
+          if (existingMap instanceof Y.Map) {
+            for (const existingKey of Array.from(existingMap.keys())) {
+              if (!(existingKey in plain)) {
+                existingMap.delete(existingKey);
+              }
+            }
+            for (const [k, v] of Object.entries(plain)) {
+              if (
+                JSON.stringify(existingMap.get(k)) !== JSON.stringify(v)
+              ) {
+                existingMap.set(k, v);
+              }
+            }
+          } else {
+            const freshMap = new Y.Map<unknown>();
+            for (const [k, v] of Object.entries(plain)) {
+              freshMap.set(k, v);
+            }
+            liveObjects.set(id, freshMap);
+          }
+        });
+      }, 'version-restore');
+
+      await room.waitForPendingWrites();
+
+      boardManager.broadcastBoardEvent(boardId, {
+        type: 'VERSION_RESTORED',
+        boardId,
+        versionLabel: body.versionLabel ?? null,
+        restoredBy: body.restoredBy ?? null,
+        timestamp: Date.now(),
+      });
+
+      res.status(200).json({
+        restored: true,
+        objectCount: liveObjects.size,
+      });
+    } catch (err) {
+      console.error('[InternalBridge] POST restore failed:', err);
+      res.status(500).json({ error: 'Failed to restore board snapshot', status: 500 });
+    } finally {
+      tempDoc.destroy();
+    }
+  }
+);
+
+// POST /internal/boards/:boardId/events
+app.post(
+  '/internal/boards/:boardId/events',
+  (req: Request, res: Response) => {
+    const { boardId } = req.params;
+    if (!isValidUuid(boardId)) {
+      res.status(400).json({ error: 'Invalid boardId UUID', status: 400 });
+      return;
+    }
+
+    const eventPayload = (req.body ?? {}) as Record<string, unknown>;
+    if (typeof eventPayload.type !== 'string' || !eventPayload.type.trim()) {
+      res.status(400).json({ error: 'Event type is required', status: 400 });
+      return;
+    }
+
+    boardManager.broadcastBoardEvent(boardId, eventPayload, false);
+    res.status(200).json({ ok: true });
+  }
+);
+
 // HTTP + WebSocket Server on the same port
 const server = http.createServer(app);
 const wss = new WebSocketServer({ noServer: true });
@@ -268,8 +476,9 @@ function handleIncomingWsMessage(
         break;
       }
 
-      case MESSAGE_AI_BATCH: {
-        // Reserved for Day 5 undoable AI updates
+      case MESSAGE_AI_BATCH:
+      case MESSAGE_BOARD_EVENT: {
+        // Server-broadcast message types
         break;
       }
 
@@ -284,7 +493,6 @@ function handleIncomingWsMessage(
 wss.on(
   'connection',
   async (ws: WebSocket, boardId: string, client: ClientMetadata) => {
-    // Buffer any early client messages (such as client's initial SyncStep1) while loading room
     const earlyMessages: RawData[] = [];
     const earlyHandler = (data: RawData) => {
       earlyMessages.push(data);
@@ -308,7 +516,6 @@ wss.on(
 
     boardManager.addClient(room, ws, client);
 
-    // Switch from early message buffer to live message handler
     ws.off('message', earlyHandler);
     ws.on('message', (data: RawData) => {
       handleIncomingWsMessage(room, ws, client, data);
@@ -330,7 +537,6 @@ wss.on(
       ws.send(encodeAwarenessMessage(room.awareness, awarenessClientIds));
     }
 
-    // Drain any buffered early client messages
     for (const msg of earlyMessages) {
       handleIncomingWsMessage(room, ws, client, msg);
     }
@@ -345,7 +551,6 @@ server.on('upgrade', async (req, socket, head) => {
       return;
     }
     const parsedUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-    // Strip leading/trailing slashes; support /<boardId> or /ws/<boardId>
     const cleanPath = parsedUrl.pathname.replace(/^\/+|\/+$/g, '');
     const segments = cleanPath.split('/');
     const boardId = segments[segments.length - 1] || '';

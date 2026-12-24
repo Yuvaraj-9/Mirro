@@ -1,9 +1,13 @@
 import type {
   AuthResponse,
   Board,
+  BoardComment,
   BoardMember,
   BoardRole,
+  BoardVersion,
   JoinShareLinkResponse,
+  NotificationListResponse,
+  RestoreVersionResponse,
   ShareLink,
   ShareRole,
   User,
@@ -141,6 +145,84 @@ export const api = {
     deactivateShareLink(boardId: string, linkId: string) {
       return request<{ status: string }>(`/api/boards/${boardId}/share-links/${linkId}`, {
         method: 'DELETE',
+      });
+    },
+  },
+
+  versions: {
+    list(boardId: string) {
+      return request<BoardVersion[]>(`/api/boards/${boardId}/versions`);
+    },
+    create(boardId: string, label?: string) {
+      return request<BoardVersion>(`/api/boards/${boardId}/versions`, {
+        method: 'POST',
+        body: JSON.stringify({ label: label?.trim() || undefined }),
+      });
+    },
+    restore(boardId: string, versionId: string) {
+      return request<RestoreVersionResponse>(
+        `/api/boards/${boardId}/versions/${versionId}/restore`,
+        { method: 'POST' }
+      );
+    },
+  },
+
+  comments: {
+    list(boardId: string, params?: { objectId?: string; includeResolved?: boolean }) {
+      const search = new URLSearchParams();
+      if (params?.objectId) search.set('objectId', params.objectId);
+      if (params?.includeResolved !== undefined) {
+        search.set('includeResolved', String(params.includeResolved));
+      }
+      const qs = search.toString();
+      return request<BoardComment[]>(
+        `/api/boards/${boardId}/comments${qs ? `?${qs}` : ''}`
+      );
+    },
+    create(
+      boardId: string,
+      payload: {
+        objectId?: string | null;
+        parentId?: string | null;
+        content: string;
+        mentionedUserIds?: string[];
+      }
+    ) {
+      return request<BoardComment>(`/api/boards/${boardId}/comments`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+    },
+    setResolved(boardId: string, commentId: string, resolved: boolean) {
+      return request<BoardComment>(
+        `/api/boards/${boardId}/comments/${commentId}/resolve`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ resolved }),
+        }
+      );
+    },
+    delete(boardId: string, commentId: string) {
+      return request<{ deleted: boolean; id: string }>(
+        `/api/boards/${boardId}/comments/${commentId}`,
+        { method: 'DELETE' }
+      );
+    },
+  },
+
+  notifications: {
+    list() {
+      return request<NotificationListResponse>('/api/notifications');
+    },
+    markRead(id: string) {
+      return request<{ id: string; isRead: boolean }>(
+        `/api/notifications/${id}/read`,
+        { method: 'PATCH' }
+      );
+    },
+    markAllRead() {
+      return request<{ updated: number }>('/api/notifications/read-all', {
+        method: 'POST',
       });
     },
   },

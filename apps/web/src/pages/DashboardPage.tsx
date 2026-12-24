@@ -16,6 +16,7 @@ import { api, ApiError } from '../lib/api';
 import type { Board, Workspace } from '../types/api';
 import { Modal } from '../components/Modal';
 import { RoleBadge } from '../components/RoleBadge';
+import { NotificationBell } from '../components/NotificationBell';
 
 export function DashboardPage() {
   const { user, logout } = useAuth();
@@ -137,7 +138,9 @@ export function DashboardPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-3">
+          <NotificationBell />
+
           <div className="flex items-center gap-2.5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5">
             <div className="flex h-7 w-7 items-center justify-center rounded-full bg-indigo-600 text-xs font-semibold text-white">
               {user?.name?.charAt(0).toUpperCase() || 'U'}

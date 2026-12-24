@@ -1,26 +1,46 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeft,
   Check,
+  History,
   Loader2,
   Lock,
+  MessageSquare,
   Pencil,
+  RotateCcw,
   Share2,
   Wifi,
   WifiOff,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { api, ApiError } from '../lib/api';
-import type { Board } from '../types/api';
+import type {
+  AppNotification,
+  Board,
+  BoardComment,
+  BoardEvent,
+  BoardMember,
+  BoardObject,
+} from '../types/api';
 import { RoleBadge } from '../components/RoleBadge';
 import { ShareModal } from '../components/ShareModal';
-import { BoardCanvas } from '../components/canvas/BoardCanvas';
+import { NotificationBell } from '../components/NotificationBell';
+import {
+  BoardCanvas,
+  FocusObjectRequest,
+} from '../components/canvas/BoardCanvas';
+import { VersionHistoryPanel } from '../components/panels/VersionHistoryPanel';
+import {
+  CommentFilterTab,
+  CommentsPanel,
+} from '../components/panels/CommentsPanel';
 import { useBoardSync } from '../hooks/useBoardSync';
 
 export function BoardPage() {
   const { boardId } = useParams<{ boardId: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { user, token } = useAuth();
 
   const [board, setBoard] = useState<Board | null>(null);
@@ -33,6 +53,37 @@ export function BoardPage() {
   const [titleError, setTitleError] = useState<string | null>(null);
 
   const [shareOpen, setShareOpen] = useState(false);
+  const [activeRightPanel, setActiveRightPanel] = useState<
+    'comments' | 'history' | null
+  >(null);
+
+  // Comments, Members & Notification state
+  const [comments, setComments] = useState<BoardComment[]>([]);
+  const [members, setMembers] = useState<BoardMember[]>([]);
+  const [commentFilterTab, setCommentFilterTab] =
+    useState<CommentFilterTab>('all');
+  const [selectedCanvasIds, setSelectedCanvasIds] = useState<string[]>([]);
+  const [highlightedCommentId, setHighlightedCommentId] = useState<
+    string | null
+  >(null);
+  const [focusObjectRequest, setFocusObjectRequest] =
+    useState<FocusObjectRequest | null>(null);
+
+  const [versionRefreshNonce, setVersionRefreshNonce] = useState(0);
+  const [notifRefreshNonce, setNotifRefreshNonce] = useState(0);
+  const [liveBanner, setLiveBanner] = useState<string | null>(null);
+  const bannerTimerRef = useRef<number | null>(null);
+
+  const showTransientBanner = useCallback((msg: string) => {
+    setLiveBanner(msg);
+    if (bannerTimerRef.current !== null) {
+      window.clearTimeout(bannerTimerRef.current);
+    }
+    bannerTimerRef.current = window.setTimeout(() => {
+      setLiveBanner(null);
+      bannerTimerRef.current = null;
+    }, 4500);
+  }, []);
 
   const fetchBoard = useCallback(async (id: string) => {
     setLoading(true);
@@ -52,11 +103,63 @@ export function BoardPage() {
     }
   }, []);
 
+  const loadComments = useCallback(async (id: string) => {
+    try {
+      const data = await api.comments.list(id, { includeResolved: true });
+      setComments(data);
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  const loadMembers = useCallback(async (id: string) => {
+    try {
+      const data = await api.boards.listMembers(id);
+      setMembers(data);
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
   useEffect(() => {
     if (boardId) {
       void fetchBoard(boardId);
+      void loadComments(boardId);
+      void loadMembers(boardId);
     }
-  }, [boardId, fetchBoard]);
+  }, [boardId, fetchBoard, loadComments, loadMembers]);
+
+  // Handle incoming live WebSocket MESSAGE_BOARD_EVENT (101)
+  const handleBoardEvent = useCallback(
+    (evt: BoardEvent) => {
+      if (!board) return;
+
+      if (
+        evt.type === 'COMMENT_CREATED' ||
+        evt.type === 'COMMENT_UPDATED' ||
+        evt.type === 'COMMENT_DELETED'
+      ) {
+        void loadComments(board.id);
+
+        if (
+          evt.type === 'COMMENT_CREATED' &&
+          user &&
+          Array.isArray(evt.notifiedUserIds) &&
+          evt.notifiedUserIds.includes(user.id)
+        ) {
+          setNotifRefreshNonce((n) => n + 1);
+        }
+      } else if (evt.type === 'VERSION_CREATED') {
+        setVersionRefreshNonce((n) => n + 1);
+      } else if (evt.type === 'VERSION_RESTORED') {
+        setVersionRefreshNonce((n) => n + 1);
+        const label = evt.versionLabel || 'checkpoint';
+        const by = evt.restoredBy ? ` by ${evt.restoredBy}` : '';
+        showTransientBanner(`Board restored to "${label}"${by}`);
+      }
+    },
+    [board, user, loadComments, showTransientBanner]
+  );
 
   const {
     objects,
@@ -82,9 +185,85 @@ export function BoardPage() {
     token,
     user,
     myRole: board?.myRole ?? null,
+    onBoardEvent: handleBoardEvent,
   });
 
+  // Handle deep-link query params (?commentId=...&objectId=...) from NotificationBell
+  useEffect(() => {
+    if (!board || objects.length === 0) return;
+    const qCommentId = searchParams.get('commentId');
+    const qObjectId = searchParams.get('objectId');
+    if (!qCommentId && !qObjectId) return;
+
+    if (qCommentId) {
+      setActiveRightPanel('comments');
+      setCommentFilterTab('all');
+      setHighlightedCommentId(qCommentId);
+    }
+    if (qObjectId) {
+      setFocusObjectRequest({ objectId: qObjectId, nonce: Date.now() });
+    }
+
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('commentId');
+    nextParams.delete('objectId');
+    setSearchParams(nextParams, { replace: true });
+  }, [board, objects.length, searchParams, setSearchParams]);
+
+  const objectsById = useMemo(() => {
+    const map = new Map<string, BoardObject>();
+    for (const o of objects) {
+      map.set(o.id, o);
+    }
+    return map;
+  }, [objects]);
+
+  const { unresolvedThreadCount, unresolvedCountsByObjectId } = useMemo(() => {
+    let totalUnresolved = 0;
+    const byObj: Record<string, number> = {};
+    for (const c of comments) {
+      if (!c.parentId && !c.resolved) {
+        totalUnresolved += 1;
+        if (c.objectId) {
+          byObj[c.objectId] = (byObj[c.objectId] ?? 0) + 1;
+        }
+      }
+    }
+    return {
+      unresolvedThreadCount: totalUnresolved,
+      unresolvedCountsByObjectId: byObj,
+    };
+  }, [comments]);
+
   const isOwner = board?.myRole === 'owner';
+  const canComment =
+    board?.myRole === 'owner' ||
+    board?.myRole === 'editor' ||
+    board?.myRole === 'commenter';
+
+  const handleOpenObjectComments = useCallback((objectId: string) => {
+    setSelectedCanvasIds([objectId]);
+    setCommentFilterTab('selected');
+    setActiveRightPanel('comments');
+  }, []);
+
+  const handleJumpToObject = useCallback((objectId: string) => {
+    setFocusObjectRequest({ objectId, nonce: Date.now() });
+  }, []);
+
+  const handleSelectLocalNotification = useCallback(
+    (notif: AppNotification) => {
+      setActiveRightPanel('comments');
+      setCommentFilterTab('all');
+      if (notif.commentId) {
+        setHighlightedCommentId(notif.commentId);
+      }
+      if (notif.objectId) {
+        setFocusObjectRequest({ objectId: notif.objectId, nonce: Date.now() });
+      }
+    },
+    []
+  );
 
   const saveTitle = async () => {
     if (!board || !canEdit) return;
@@ -103,7 +282,9 @@ export function BoardPage() {
       setDraftTitle(updated.title);
       setEditingTitle(false);
     } catch (err) {
-      setTitleError(err instanceof ApiError ? err.message : 'Failed to update board title');
+      setTitleError(
+        err instanceof ApiError ? err.message : 'Failed to update board title'
+      );
       setDraftTitle(board.title);
       setEditingTitle(false);
     } finally {
@@ -139,7 +320,9 @@ export function BoardPage() {
           <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-rose-50 text-rose-600">
             <AlertCircle className="h-6 w-6" />
           </div>
-          <h1 className="mt-4 text-lg font-semibold text-slate-900">Board Unavailable</h1>
+          <h1 className="mt-4 text-lg font-semibold text-slate-900">
+            Board Unavailable
+          </h1>
           <p className="mt-1.5 text-sm text-slate-600">
             {error || 'Board could not be found.'}
           </p>
@@ -181,7 +364,7 @@ export function BoardPage() {
                 onBlur={() => void saveTitle()}
                 onKeyDown={handleTitleKeyDown}
                 aria-label="Edit board title"
-                className="w-56 rounded-lg border border-indigo-400 px-2.5 py-1 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
+                className="w-52 rounded-lg border border-indigo-400 px-2.5 py-1 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500/20"
               />
               <button
                 type="button"
@@ -211,24 +394,29 @@ export function BoardPage() {
           ) : (
             <div className="flex min-w-0 items-center gap-1.5 px-2 py-1 text-sm font-semibold text-slate-900">
               <span className="truncate">{board.title}</span>
-              <Lock className="h-3.5 w-3.5 shrink-0 text-slate-400" aria-label="Read-only title" />
+              <Lock
+                className="h-3.5 w-3.5 shrink-0 text-slate-400"
+                aria-label="Read-only title"
+              />
             </div>
           )}
 
           {titleError && (
-            <span className="text-xs font-medium text-rose-600">{titleError}</span>
+            <span className="text-xs font-medium text-rose-600">
+              {titleError}
+            </span>
           )}
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2">
           {/* Live Connection Status Badge */}
           {connectionStatus === 'connected' && !isSimulatedOffline ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700">
+            <span className="hidden items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 md:inline-flex">
               <span className="h-2 w-2 rounded-full bg-emerald-500" />
               <span>Synced</span>
             </span>
           ) : connectionStatus === 'connecting' && !isSimulatedOffline ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-700">
+            <span className="hidden items-center gap-1.5 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-700 md:inline-flex">
               <Loader2 className="h-3 w-3 animate-spin text-amber-600" />
               <span>Connecting</span>
             </span>
@@ -243,7 +431,7 @@ export function BoardPage() {
           <button
             type="button"
             onClick={toggleOfflineSimulation}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+            className={`hidden items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition lg:inline-flex ${
               isSimulatedOffline
                 ? 'border-emerald-300 bg-emerald-600 text-white shadow-sm hover:bg-emerald-500'
                 : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -263,8 +451,11 @@ export function BoardPage() {
           </button>
 
           {/* Connected User Avatars */}
-          <div className="hidden items-center -space-x-1.5 sm:flex" aria-label="Connected users">
-            {onlineUsers.slice(0, 6).map((peer) => (
+          <div
+            className="hidden items-center -space-x-1.5 sm:flex"
+            aria-label="Connected users"
+          >
+            {onlineUsers.slice(0, 5).map((peer) => (
               <div
                 key={peer.clientId}
                 title={`${peer.name} (${peer.role})`}
@@ -274,12 +465,66 @@ export function BoardPage() {
                 {peer.name.charAt(0).toUpperCase()}
               </div>
             ))}
-            {onlineUsers.length > 6 && (
+            {onlineUsers.length > 5 && (
               <div className="flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-slate-700 text-[10px] font-bold text-white">
-                +{onlineUsers.length - 6}
+                +{onlineUsers.length - 5}
               </div>
             )}
           </div>
+
+          <div className="h-5 w-px bg-slate-200" />
+
+          {/* Comments Slide-Over Trigger */}
+          <button
+            type="button"
+            aria-pressed={activeRightPanel === 'comments'}
+            onClick={() =>
+              setActiveRightPanel((curr) =>
+                curr === 'comments' ? null : 'comments'
+              )
+            }
+            title="Comments & threads"
+            className={`relative inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+              activeRightPanel === 'comments'
+                ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <MessageSquare className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Comments</span>
+            {unresolvedThreadCount > 0 && (
+              <span className="rounded-full bg-indigo-600 px-1.5 py-0.2 text-[10px] font-bold text-white">
+                {unresolvedThreadCount}
+              </span>
+            )}
+          </button>
+
+          {/* Version History Slide-Over Trigger */}
+          <button
+            type="button"
+            aria-pressed={activeRightPanel === 'history'}
+            onClick={() =>
+              setActiveRightPanel((curr) =>
+                curr === 'history' ? null : 'history'
+              )
+            }
+            title="Version history"
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+              activeRightPanel === 'history'
+                ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <History className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">History</span>
+          </button>
+
+          {/* Real-Time Notification Bell */}
+          <NotificationBell
+            currentBoardId={board.id}
+            liveRefreshTrigger={notifRefreshNonce}
+            onSelectLocalNotification={handleSelectLocalNotification}
+          />
 
           <RoleBadge role={board.myRole} />
 
@@ -300,30 +545,78 @@ export function BoardPage() {
         </div>
       </header>
 
-      {/* Production Infinite Collaborative React-Konva Canvas */}
-      <BoardCanvas
-        objects={objects}
-        remotePresences={remotePresences}
-        canEdit={canEdit}
-        canUndo={canUndo}
-        canRedo={canRedo}
-        onUndo={undo}
-        onRedo={redo}
-        onStopCapturing={stopCapturing}
-        onCreateObject={createObject}
-        onUpdateObject={updateObject}
-        onUpdateObjectsBatch={updateObjectsBatch}
-        onDeleteObjects={deleteObjects}
-        onUpdateCursor={updateCursor}
-        onUpdateSelection={updateSelection}
-      />
+      {/* Transient Live Version-Restore Toast Banner */}
+      {liveBanner && (
+        <div
+          role="status"
+          className="pointer-events-none fixed bottom-16 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full border border-indigo-200 bg-indigo-950/90 px-4 py-2 text-xs font-semibold text-white shadow-xl backdrop-blur-sm"
+        >
+          <RotateCcw className="h-3.5 w-3.5 text-indigo-300" />
+          <span>{liveBanner}</span>
+        </div>
+      )}
+
+      {/* Workspace Body: Canvas + Optional Right Slide-Over Panel */}
+      <div className="relative flex flex-1 overflow-hidden">
+        <BoardCanvas
+          objects={objects}
+          remotePresences={remotePresences}
+          canEdit={canEdit}
+          canComment={canComment}
+          canUndo={canUndo}
+          canRedo={canRedo}
+          unresolvedCountsByObjectId={unresolvedCountsByObjectId}
+          focusObjectRequest={focusObjectRequest}
+          onUndo={undo}
+          onRedo={redo}
+          onStopCapturing={stopCapturing}
+          onCreateObject={createObject}
+          onUpdateObject={updateObject}
+          onUpdateObjectsBatch={updateObjectsBatch}
+          onDeleteObjects={deleteObjects}
+          onUpdateCursor={updateCursor}
+          onUpdateSelection={updateSelection}
+          onSelectionIdsChange={setSelectedCanvasIds}
+          onOpenObjectComments={handleOpenObjectComments}
+        />
+
+        <VersionHistoryPanel
+          boardId={board.id}
+          open={activeRightPanel === 'history'}
+          canEdit={canEdit}
+          refreshTrigger={versionRefreshNonce}
+          onClose={() => setActiveRightPanel(null)}
+        />
+
+        <CommentsPanel
+          boardId={board.id}
+          open={activeRightPanel === 'comments'}
+          comments={comments}
+          members={members}
+          objectsById={objectsById}
+          selectedObjectId={
+            selectedCanvasIds.length === 1 ? selectedCanvasIds[0] : null
+          }
+          highlightedCommentId={highlightedCommentId}
+          filterTab={commentFilterTab}
+          onChangeFilterTab={setCommentFilterTab}
+          currentUser={user}
+          myRole={board.myRole}
+          onClose={() => setActiveRightPanel(null)}
+          onJumpToObject={handleJumpToObject}
+          onCommentsMutated={() => void loadComments(board.id)}
+        />
+      </div>
 
       {isOwner && user && (
         <ShareModal
           boardId={board.id}
           currentUserId={user.id}
           open={shareOpen}
-          onClose={() => setShareOpen(false)}
+          onClose={() => {
+            setShareOpen(false);
+            void loadMembers(board.id);
+          }}
         />
       )}
     </div>

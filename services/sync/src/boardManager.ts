@@ -4,7 +4,11 @@ import * as awarenessProtocol from 'y-protocols/awareness';
 import { config } from './config';
 import { PersistenceService } from './persistence';
 import { RedisSyncBus } from './redisBus';
-import { encodeAwarenessMessage, encodeSyncUpdate } from './protocol';
+import {
+  encodeAwarenessMessage,
+  encodeBoardEvent,
+  encodeSyncUpdate,
+} from './protocol';
 import type { BoardRole } from './schema';
 
 export interface ClientMetadata {
@@ -63,7 +67,6 @@ export class BoardManager {
   }
 
   async getOrLoadRoom(boardId: string): Promise<BoardRoom> {
-    // If the room is currently finishing idle eviction, wait for it to flush cleanly first
     const closing = this.closingPromises.get(boardId);
     if (closing) {
       await closing;
@@ -102,6 +105,41 @@ export class BoardManager {
     }
   }
 
+  broadcastBoardEvent(
+    boardId: string,
+    eventPayload: Record<string, unknown>,
+    fromRedis = false
+  ): void {
+    const room = this.rooms.get(boardId);
+    if (room && !room.isDestroyed && room.clients.size > 0) {
+      const wireFrame = encodeBoardEvent(eventPayload);
+      for (const ws of room.clients.keys()) {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(wireFrame);
+        }
+      }
+    }
+
+    if (!fromRedis) {
+      this.redisBus.publishEvent(boardId, eventPayload);
+    }
+  }
+
+  async compactRoomNow(room: BoardRoom): Promise<void> {
+    await room.enqueueWrite(async () => {
+      if (room.latestSeq > 0) {
+        const snapshotState = Y.encodeStateAsUpdate(room.doc);
+        const compactedUpToSeq = room.latestSeq;
+        await this.persistence.compactSnapshot(
+          room.boardId,
+          snapshotState,
+          compactedUpToSeq
+        );
+        room.pendingUpdateCount = 0;
+      }
+    });
+  }
+
   private async loadRoomInternal(boardId: string): Promise<BoardRoom> {
     const room = new BoardRoom(boardId);
 
@@ -128,7 +166,6 @@ export class BoardManager {
       }
 
       if (origin === 'redis-remote') {
-        // Already persisted by originating instance
         return;
       }
 
@@ -200,7 +237,7 @@ export class BoardManager {
       }
     );
 
-    // 4. Subscribe to Redis cross-instance channels
+    // 4. Subscribe to Redis cross-instance channels (updates, awareness, events)
     await this.redisBus.subscribeBoard(
       boardId,
       (remoteUpdate) => {
@@ -215,6 +252,11 @@ export class BoardManager {
             remoteAwareness,
             'redis-remote'
           );
+        }
+      },
+      (remoteEventPayload) => {
+        if (!room.isDestroyed) {
+          this.broadcastBoardEvent(boardId, remoteEventPayload, true);
         }
       }
     );
