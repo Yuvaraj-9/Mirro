@@ -388,6 +388,104 @@ app.post(
   }
 );
 
+// POST /internal/boards/:boardId/ai-apply (Single-transaction undoable AI batch with origin 'ai-facilitator')
+app.post(
+  '/internal/boards/:boardId/ai-apply',
+  async (req: Request, res: Response) => {
+    const { boardId } = req.params;
+    if (!isValidUuid(boardId)) {
+      res.status(400).json({ error: 'Invalid boardId UUID', status: 400 });
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      creates?: Array<Record<string, unknown>>;
+      updates?: Array<{ id?: unknown; changes?: Record<string, unknown> }>;
+      deletes?: unknown[];
+      meta?: Record<string, unknown>;
+    };
+
+    const rawCreates = Array.isArray(body.creates) ? body.creates : [];
+    const rawUpdates = Array.isArray(body.updates) ? body.updates : [];
+    const rawDeletes = Array.isArray(body.deletes) ? body.deletes : [];
+
+    const builtCreates: Array<{ id: string; yObj: Y.Map<unknown> }> = [];
+    for (const item of rawCreates) {
+      if (!item || typeof item !== 'object' || !isValidObjectType(item.type)) {
+        res.status(400).json({
+          error: `Invalid object in creates. Allowed types: ${VALID_OBJECT_TYPES.join(', ')}`,
+          status: 400,
+        });
+        return;
+      }
+      builtCreates.push(buildYObjectFromPayload(item));
+    }
+
+    for (const upd of rawUpdates) {
+      if (!upd || typeof upd.id !== 'string' || !upd.changes || typeof upd.changes !== 'object') {
+        res.status(400).json({ error: 'Invalid entry in updates array', status: 400 });
+        return;
+      }
+      if (upd.changes.type !== undefined && !isValidObjectType(upd.changes.type)) {
+        res.status(400).json({
+          error: `Invalid type in updates. Allowed types: ${VALID_OBJECT_TYPES.join(', ')}`,
+          status: 400,
+        });
+        return;
+      }
+    }
+
+    try {
+      const room = await boardManager.getOrLoadRoom(boardId);
+      const yObjects = getObjectsMap(room.doc);
+
+      const createdIds: string[] = [];
+      const updatedIds: string[] = [];
+      const deletedIds: string[] = [];
+      const now = Date.now();
+
+      room.doc.transact(() => {
+        for (const { id, yObj } of builtCreates) {
+          yObjects.set(id, yObj);
+          createdIds.push(id);
+        }
+
+        for (const upd of rawUpdates) {
+          const targetId = upd.id as string;
+          const existing = yObjects.get(targetId);
+          if (!existing || !upd.changes) continue;
+
+          for (const [k, v] of Object.entries(upd.changes)) {
+            if (k === 'id' || v === undefined) continue;
+            existing.set(k, v);
+          }
+          existing.set('updatedAt', now);
+          updatedIds.push(targetId);
+        }
+
+        for (const delId of rawDeletes) {
+          if (typeof delId === 'string' && yObjects.has(delId)) {
+            yObjects.delete(delId);
+            deletedIds.push(delId);
+          }
+        }
+      }, 'ai-facilitator');
+
+      await room.waitForPendingWrites();
+
+      res.status(200).json({
+        applied: true,
+        createdIds,
+        updatedIds,
+        deletedIds,
+      });
+    } catch (err) {
+      console.error('[InternalBridge] POST ai-apply failed:', err);
+      res.status(500).json({ error: 'Failed to apply AI batch', status: 500 });
+    }
+  }
+);
+
 // POST /internal/boards/:boardId/events
 app.post(
   '/internal/boards/:boardId/events',

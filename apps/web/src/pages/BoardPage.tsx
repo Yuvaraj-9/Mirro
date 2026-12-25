@@ -4,6 +4,7 @@ import {
   AlertCircle,
   ArrowLeft,
   Check,
+  Compass,
   History,
   Loader2,
   Lock,
@@ -11,24 +12,31 @@ import {
   Pencil,
   RotateCcw,
   Share2,
+  Sparkles,
+  Undo2,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { api, ApiError } from '../lib/api';
 import type {
+  AiAction,
+  AiBoardSummary,
   AppNotification,
   Board,
   BoardComment,
   BoardEvent,
   BoardMember,
   BoardObject,
+  CanvasBounds,
 } from '../types/api';
 import { RoleBadge } from '../components/RoleBadge';
 import { ShareModal } from '../components/ShareModal';
 import { NotificationBell } from '../components/NotificationBell';
 import {
   BoardCanvas,
+  FocusBoundsRequest,
   FocusObjectRequest,
 } from '../components/canvas/BoardCanvas';
 import { VersionHistoryPanel } from '../components/panels/VersionHistoryPanel';
@@ -36,7 +44,29 @@ import {
   CommentFilterTab,
   CommentsPanel,
 } from '../components/panels/CommentsPanel';
+import {
+  ActiveAiJobView,
+  AiFacilitatorPanel,
+} from '../components/panels/AiFacilitatorPanel';
 import { useBoardSync } from '../hooks/useBoardSync';
+
+interface AiCompletionToast {
+  jobId: string;
+  action: AiAction;
+  label: string;
+  bounds?: CanvasBounds;
+}
+
+function actionPastLabel(action: AiAction): string {
+  switch (action) {
+    case 'cluster':
+      return 'AI clustered sticky notes';
+    case 'diagram':
+      return 'AI generated diagram';
+    case 'summarize':
+      return 'AI summarized board';
+  }
+}
 
 export function BoardPage() {
   const { boardId } = useParams<{ boardId: string }>();
@@ -54,7 +84,7 @@ export function BoardPage() {
 
   const [shareOpen, setShareOpen] = useState(false);
   const [activeRightPanel, setActiveRightPanel] = useState<
-    'comments' | 'history' | null
+    'ai' | 'comments' | 'history' | null
   >(null);
 
   // Comments, Members & Notification state
@@ -68,6 +98,18 @@ export function BoardPage() {
   >(null);
   const [focusObjectRequest, setFocusObjectRequest] =
     useState<FocusObjectRequest | null>(null);
+  const [focusBoundsRequest, setFocusBoundsRequest] =
+    useState<FocusBoundsRequest | null>(null);
+
+  // Day 5: AI Facilitator state
+  const [activeAiJob, setActiveAiJob] = useState<ActiveAiJobView | null>(null);
+  const [latestSummary, setLatestSummary] = useState<AiBoardSummary | null>(
+    null
+  );
+  const [latestSummaryBounds, setLatestSummaryBounds] =
+    useState<CanvasBounds | null>(null);
+  const [aiToast, setAiToast] = useState<AiCompletionToast | null>(null);
+  const aiToastTimerRef = useRef<number | null>(null);
 
   const [versionRefreshNonce, setVersionRefreshNonce] = useState(0);
   const [notifRefreshNonce, setNotifRefreshNonce] = useState(0);
@@ -83,6 +125,21 @@ export function BoardPage() {
       setLiveBanner(null);
       bannerTimerRef.current = null;
     }, 4500);
+  }, []);
+
+  const showAiCompletionToast = useCallback((toast: AiCompletionToast) => {
+    setAiToast(toast);
+    if (aiToastTimerRef.current !== null) {
+      window.clearTimeout(aiToastTimerRef.current);
+    }
+    aiToastTimerRef.current = window.setTimeout(() => {
+      setAiToast(null);
+      aiToastTimerRef.current = null;
+    }, 10000);
+  }, []);
+
+  const handleFocusBounds = useCallback((bounds: CanvasBounds) => {
+    setFocusBoundsRequest({ bounds, nonce: Date.now() });
   }, []);
 
   const fetchBoard = useCallback(async (id: string) => {
@@ -134,6 +191,39 @@ export function BoardPage() {
     (evt: BoardEvent) => {
       if (!board) return;
 
+      if (evt.type === 'AI_JOB_PROGRESS' && evt.jobId && evt.action && evt.status) {
+        const nextJob: ActiveAiJobView = {
+          jobId: evt.jobId,
+          action: evt.action,
+          status: evt.status,
+          progress: typeof evt.progress === 'number' ? evt.progress : 10,
+          message: evt.message || 'Processing AI request…',
+          error: evt.error || null,
+          bounds: evt.bounds,
+          usedFallback: evt.usedFallback,
+        };
+        setActiveAiJob(nextJob);
+
+        if (evt.status === 'completed') {
+          if (evt.summary) {
+            setLatestSummary(evt.summary);
+            if (evt.bounds) {
+              setLatestSummaryBounds(evt.bounds);
+            }
+          }
+          if (evt.bounds) {
+            setFocusBoundsRequest({ bounds: evt.bounds, nonce: Date.now() });
+          }
+          showAiCompletionToast({
+            jobId: evt.jobId,
+            action: evt.action,
+            label: actionPastLabel(evt.action),
+            bounds: evt.bounds,
+          });
+        }
+        return;
+      }
+
       if (
         evt.type === 'COMMENT_CREATED' ||
         evt.type === 'COMMENT_UPDATED' ||
@@ -158,8 +248,56 @@ export function BoardPage() {
         showTransientBanner(`Board restored to "${label}"${by}`);
       }
     },
-    [board, user, loadComments, showTransientBanner]
+    [board, user, loadComments, showTransientBanner, showAiCompletionToast]
   );
+
+  // Fallback status poller if an AI job stays running (ensures completion even across brief reconnects)
+  useEffect(() => {
+    if (
+      !board ||
+      !activeAiJob ||
+      activeAiJob.status === 'completed' ||
+      activeAiJob.status === 'failed'
+    ) {
+      return;
+    }
+
+    const timer = window.setInterval(async () => {
+      try {
+        const detail = await api.ai.getJob(board.id, activeAiJob.jobId);
+        if (detail.status === 'completed' || detail.status === 'failed') {
+          setActiveAiJob({
+            jobId: detail.jobId,
+            action: detail.action,
+            status: detail.status,
+            progress: detail.progress,
+            message: detail.message,
+            error: detail.error,
+            bounds: detail.result?.bounds,
+            usedFallback: detail.result?.usedFallback,
+          });
+          if (detail.status === 'completed') {
+            if (detail.result?.summary) {
+              setLatestSummary(detail.result.summary);
+              if (detail.result.bounds) {
+                setLatestSummaryBounds(detail.result.bounds);
+              }
+            }
+            showAiCompletionToast({
+              jobId: detail.jobId,
+              action: detail.action,
+              label: actionPastLabel(detail.action),
+              bounds: detail.result?.bounds,
+            });
+          }
+        }
+      } catch {
+        // Ignore transient poll errors
+      }
+    }, 2500);
+
+    return () => window.clearInterval(timer);
+  }, [board, activeAiJob, showAiCompletionToast]);
 
   const {
     objects,
@@ -218,6 +356,26 @@ export function BoardPage() {
     return map;
   }, [objects]);
 
+  const { selectedStickyIds, totalStickyCount, totalTextObjectCount } =
+    useMemo(() => {
+      let stickies = 0;
+      let textBearing = 0;
+      for (const o of objects) {
+        if (o.type === 'sticky') stickies += 1;
+        if (typeof o.text === 'string' && o.text.trim().length > 0) {
+          textBearing += 1;
+        }
+      }
+      const selStickies = selectedCanvasIds.filter(
+        (id) => objectsById.get(id)?.type === 'sticky'
+      );
+      return {
+        selectedStickyIds: selStickies,
+        totalStickyCount: stickies,
+        totalTextObjectCount: textBearing,
+      };
+    }, [objects, selectedCanvasIds, objectsById]);
+
   const { unresolvedThreadCount, unresolvedCountsByObjectId } = useMemo(() => {
     let totalUnresolved = 0;
     const byObj: Record<string, number> = {};
@@ -240,6 +398,61 @@ export function BoardPage() {
     board?.myRole === 'owner' ||
     board?.myRole === 'editor' ||
     board?.myRole === 'commenter';
+
+  const isAiJobRunning =
+    activeAiJob !== null &&
+    activeAiJob.status !== 'completed' &&
+    activeAiJob.status !== 'failed';
+
+  const handleTriggerCluster = useCallback(
+    async (stickyIds?: string[]) => {
+      if (!board) return;
+      const queued = await api.ai.cluster(board.id, stickyIds);
+      setActiveAiJob({
+        jobId: queued.jobId,
+        action: 'cluster',
+        status: 'queued',
+        progress: 10,
+        message: 'Queued sticky note clustering…',
+      });
+    },
+    [board]
+  );
+
+  const handleTriggerDiagram = useCallback(
+    async (prompt: string) => {
+      if (!board) return;
+      const queued = await api.ai.diagram(board.id, prompt);
+      setActiveAiJob({
+        jobId: queued.jobId,
+        action: 'diagram',
+        status: 'queued',
+        progress: 10,
+        message: 'Queued diagram generation…',
+      });
+    },
+    [board]
+  );
+
+  const handleTriggerSummarize = useCallback(async () => {
+    if (!board) return;
+    const queued = await api.ai.summarize(board.id);
+    setActiveAiJob({
+      jobId: queued.jobId,
+      action: 'summarize',
+      status: 'queued',
+      progress: 10,
+      message: 'Queued board summary…',
+    });
+  }, [board]);
+
+  const handleQuickClusterFromToolbar = useCallback(
+    (stickyIds: string[]) => {
+      setActiveRightPanel('ai');
+      void handleTriggerCluster(stickyIds);
+    },
+    [handleTriggerCluster]
+  );
 
   const handleOpenObjectComments = useCallback((objectId: string) => {
     setSelectedCanvasIds([objectId]);
@@ -474,6 +687,33 @@ export function BoardPage() {
 
           <div className="h-5 w-px bg-slate-200" />
 
+          {/* Standout AI Facilitator Slide-Over Trigger */}
+          <button
+            type="button"
+            aria-pressed={activeRightPanel === 'ai'}
+            onClick={() =>
+              setActiveRightPanel((curr) => (curr === 'ai' ? null : 'ai'))
+            }
+            title="AI Facilitator (Cluster Stickies, Text-to-Diagram, Board Summary)"
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+              activeRightPanel === 'ai'
+                ? 'bg-gradient-to-r from-violet-700 to-indigo-700 text-white shadow-md ring-2 ring-violet-400/40'
+                : 'bg-gradient-to-r from-violet-600 to-indigo-600 text-white shadow-sm hover:from-violet-500 hover:to-indigo-500'
+            }`}
+          >
+            {isAiJobRunning ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5" />
+            )}
+            <span className="hidden sm:inline">AI Facilitator</span>
+            {isAiJobRunning && activeAiJob && (
+              <span className="rounded-full bg-white/20 px-1.5 py-0.2 text-[10px] font-bold">
+                {activeAiJob.progress}%
+              </span>
+            )}
+          </button>
+
           {/* Comments Slide-Over Trigger */}
           <button
             type="button"
@@ -545,11 +785,84 @@ export function BoardPage() {
         </div>
       </header>
 
+      {/* Floating Live AI Progress Pill when drawer is closed */}
+      {isAiJobRunning && activeAiJob && activeRightPanel !== 'ai' && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-16 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-full border border-violet-300 bg-slate-900/95 px-4 py-2 text-xs font-semibold text-white shadow-xl backdrop-blur-sm"
+        >
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-violet-400" />
+          <span>{activeAiJob.message}</span>
+          <span className="rounded-full bg-violet-600 px-2 py-0.5 text-[10px] font-bold">
+            {activeAiJob.progress}%
+          </span>
+          <button
+            type="button"
+            onClick={() => setActiveRightPanel('ai')}
+            className="text-[11px] font-semibold text-violet-300 underline hover:text-white"
+          >
+            Details
+          </button>
+        </div>
+      )}
+
+      {/* Interactive AI Completion Toast with One-Click Undo & Jump */}
+      {aiToast && !isAiJobRunning && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-16 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2.5 rounded-2xl border border-violet-300/40 bg-slate-900/95 px-4 py-2.5 text-xs font-medium text-white shadow-2xl backdrop-blur-sm"
+        >
+          <Sparkles className="h-4 w-4 shrink-0 text-violet-400" />
+          <span>
+            <strong className="font-semibold">{aiToast.label}</strong>
+            {canEdit
+              ? ' — Press Ctrl+Z or click Undo to revert for everyone'
+              : ' — Synced live to canvas'}
+          </span>
+
+          {aiToast.bounds && (
+            <button
+              type="button"
+              onClick={() => handleFocusBounds(aiToast.bounds!)}
+              className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-semibold text-violet-200 transition hover:bg-white/20 hover:text-white"
+            >
+              <Compass className="h-3 w-3" />
+              <span>Jump to Result</span>
+            </button>
+          )}
+
+          {canEdit && canUndo && (
+            <button
+              type="button"
+              onClick={() => {
+                undo();
+                setAiToast(null);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-2.5 py-1 text-[11px] font-bold text-white shadow-sm transition hover:bg-violet-500"
+            >
+              <Undo2 className="h-3 w-3" />
+              <span>Undo</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setAiToast(null)}
+            aria-label="Dismiss AI notification"
+            className="ml-0.5 rounded-md p-1 text-slate-400 transition hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Transient Live Version-Restore Toast Banner */}
       {liveBanner && (
         <div
           role="status"
-          className="pointer-events-none fixed bottom-16 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full border border-indigo-200 bg-indigo-950/90 px-4 py-2 text-xs font-semibold text-white shadow-xl backdrop-blur-sm"
+          className="pointer-events-none fixed bottom-28 left-1/2 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full border border-indigo-200 bg-indigo-950/90 px-4 py-2 text-xs font-semibold text-white shadow-xl backdrop-blur-sm"
         >
           <RotateCcw className="h-3.5 w-3.5 text-indigo-300" />
           <span>{liveBanner}</span>
@@ -567,6 +880,7 @@ export function BoardPage() {
           canRedo={canRedo}
           unresolvedCountsByObjectId={unresolvedCountsByObjectId}
           focusObjectRequest={focusObjectRequest}
+          focusBoundsRequest={focusBoundsRequest}
           onUndo={undo}
           onRedo={redo}
           onStopCapturing={stopCapturing}
@@ -578,6 +892,25 @@ export function BoardPage() {
           onUpdateSelection={updateSelection}
           onSelectionIdsChange={setSelectedCanvasIds}
           onOpenObjectComments={handleOpenObjectComments}
+          onQuickClusterStickies={handleQuickClusterFromToolbar}
+        />
+
+        <AiFacilitatorPanel
+          open={activeRightPanel === 'ai'}
+          canEdit={canEdit}
+          canUndo={canUndo}
+          selectedStickyIds={selectedStickyIds}
+          totalStickyCount={totalStickyCount}
+          totalTextObjectCount={totalTextObjectCount}
+          activeJob={activeAiJob}
+          latestSummary={latestSummary}
+          latestSummaryBounds={latestSummaryBounds}
+          onClose={() => setActiveRightPanel(null)}
+          onTriggerCluster={handleTriggerCluster}
+          onTriggerDiagram={handleTriggerDiagram}
+          onTriggerSummarize={handleTriggerSummarize}
+          onFocusBounds={handleFocusBounds}
+          onUndo={undo}
         />
 
         <VersionHistoryPanel

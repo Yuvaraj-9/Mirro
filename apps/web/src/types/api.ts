@@ -141,6 +141,69 @@ export interface NotificationListResponse {
   unreadCount: number;
 }
 
+// --- Day 5: Async AI Facilitator Types ---
+export type AiAction = 'cluster' | 'diagram' | 'summarize';
+
+export type AiJobStatus =
+  | 'queued'
+  | 'analyzing'
+  | 'generating'
+  | 'applying'
+  | 'completed'
+  | 'failed';
+
+export interface CanvasBounds {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface AiSummaryActionItem {
+  task: string;
+  owner?: string;
+  priority: 'High' | 'Medium' | 'Low';
+}
+
+export interface AiBoardSummary {
+  title: string;
+  overview: string;
+  keyThemes: string[];
+  decisions: string[];
+  actionItems: AiSummaryActionItem[];
+}
+
+export interface AiJobEnqueueResponse {
+  jobId: string;
+  status: AiJobStatus;
+  action: AiAction;
+}
+
+export interface AiJobResultPayload {
+  bounds?: CanvasBounds;
+  summary?: AiBoardSummary;
+  usedFallback?: boolean;
+  createdIds?: string[];
+  updatedIds?: string[];
+  themeCount?: number;
+  clusteredCount?: number;
+  title?: string;
+  nodeCount?: number;
+  edgeCount?: number;
+  [extraKey: string]: unknown;
+}
+
+export interface AiJobDetailResponse {
+  jobId: string;
+  boardId: string;
+  action: AiAction;
+  status: AiJobStatus;
+  progress: number;
+  message: string;
+  result?: AiJobResultPayload | null;
+  error?: string | null;
+}
+
 export interface BoardEvent {
   type:
     | 'VERSION_CREATED'
@@ -148,6 +211,7 @@ export interface BoardEvent {
     | 'COMMENT_CREATED'
     | 'COMMENT_UPDATED'
     | 'COMMENT_DELETED'
+    | 'AI_JOB_PROGRESS'
     | string;
   boardId?: string;
   versionId?: string;
@@ -158,5 +222,16 @@ export interface BoardEvent {
   commentId?: string;
   resolved?: boolean;
   notifiedUserIds?: string[];
+  jobId?: string;
+  action?: AiAction;
+  status?: AiJobStatus;
+  progress?: number;
+  message?: string;
+  bounds?: CanvasBounds;
+  summary?: AiBoardSummary;
+  createdIds?: string[];
+  updatedIds?: string[];
+  usedFallback?: boolean;
+  error?: string;
   [extraKey: string]: unknown;
 }

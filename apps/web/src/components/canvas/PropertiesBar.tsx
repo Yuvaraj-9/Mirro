@@ -3,12 +3,14 @@ import {
   ArrowUpToLine,
   Copy,
   MessageSquarePlus,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { CURATED_SWATCHES } from './types';
 
 interface PropertiesBarProps {
   selectedCount: number;
+  selectedStickyCount?: number;
   activeColor: string | null;
   canEdit: boolean;
   canComment: boolean;
@@ -18,10 +20,12 @@ interface PropertiesBarProps {
   onSendToBack: () => void;
   onDelete: () => void;
   onCommentSelected: () => void;
+  onAiClusterSelected?: () => void;
 }
 
 export function PropertiesBar({
   selectedCount,
+  selectedStickyCount = 0,
   activeColor,
   canEdit,
   canComment,
@@ -31,6 +35,7 @@ export function PropertiesBar({
   onSendToBack,
   onDelete,
   onCommentSelected,
+  onAiClusterSelected,
 }: PropertiesBarProps) {
   if (selectedCount === 0) return null;
   if (!canEdit && !(canComment && selectedCount === 1)) return null;
@@ -123,6 +128,26 @@ export function PropertiesBar({
               <Copy className="h-4 w-4" />
             </button>
           </div>
+        </>
+      )}
+
+      {canEdit && selectedStickyCount >= 2 && onAiClusterSelected && (
+        <>
+          <span
+            role="separator"
+            aria-orientation="vertical"
+            className="h-5 border-l border-slate-200"
+          />
+          <button
+            type="button"
+            onClick={onAiClusterSelected}
+            title={`Cluster ${selectedStickyCount} selected sticky notes into AI themes`}
+            aria-label={`AI Cluster ${selectedStickyCount} sticky notes`}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 px-2.5 py-1 text-xs font-semibold text-white shadow-sm transition hover:from-violet-500 hover:to-indigo-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-500"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>AI Cluster</span>
+          </button>
         </>
       )}
 

@@ -13,6 +13,7 @@ import {
 import type {
   BoardObject,
   BoardObjectType,
+  CanvasBounds,
   RemotePresence,
 } from '../../types/api';
 import type {
@@ -40,6 +41,12 @@ export interface FocusObjectRequest {
   nonce: number;
 }
 
+export interface FocusBoundsRequest {
+  bounds: CanvasBounds;
+  selectIds?: string[];
+  nonce: number;
+}
+
 interface BoardCanvasProps {
   objects: BoardObject[];
   remotePresences: RemotePresence[];
@@ -49,6 +56,7 @@ interface BoardCanvasProps {
   canRedo: boolean;
   unresolvedCountsByObjectId: Record<string, number>;
   focusObjectRequest: FocusObjectRequest | null;
+  focusBoundsRequest?: FocusBoundsRequest | null;
   onUndo: () => void;
   onRedo: () => void;
   onStopCapturing: () => void;
@@ -63,6 +71,7 @@ interface BoardCanvasProps {
   onUpdateSelection: (selectedIds: string[]) => void;
   onSelectionIdsChange?: (selectedIds: string[]) => void;
   onOpenObjectComments: (objectId: string) => void;
+  onQuickClusterStickies?: (stickyIds: string[]) => void;
 }
 
 interface MarqueeBox {
@@ -175,6 +184,7 @@ export function BoardCanvas({
   canRedo,
   unresolvedCountsByObjectId,
   focusObjectRequest,
+  focusBoundsRequest = null,
   onUndo,
   onRedo,
   onStopCapturing,
@@ -186,6 +196,7 @@ export function BoardCanvas({
   onUpdateSelection,
   onSelectionIdsChange,
   onOpenObjectComments,
+  onQuickClusterStickies,
 }: BoardCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<Konva.Stage>(null);
@@ -392,6 +403,32 @@ export function BoardCanvas({
       };
     });
   }, [focusObjectRequest, displayObjectsById, containerSize]);
+
+  // Fit & jump viewport onto an AI-generated bounding box (from AI Facilitator / Toast)
+  useEffect(() => {
+    if (!focusBoundsRequest) return;
+    const { bounds, selectIds } = focusBoundsRequest;
+    if (selectIds && selectIds.length > 0) {
+      setSelectedIds(selectIds);
+    }
+
+    const padding = 90;
+    const contentW = Math.max(160, bounds.w || 400);
+    const contentH = Math.max(140, bounds.h || 300);
+    const availW = Math.max(200, containerSize.width - padding * 2);
+    const availH = Math.max(200, containerSize.height - padding * 2);
+    const nextScale = clampScale(
+      Math.min(1.2, availW / contentW, availH / contentH)
+    );
+    const centerX = bounds.x + contentW / 2;
+    const centerY = bounds.y + contentH / 2;
+
+    setViewport({
+      scale: nextScale,
+      x: Math.round(containerSize.width / 2 - centerX * nextScale),
+      y: Math.round(containerSize.height / 2 - centerY * nextScale),
+    });
+  }, [focusBoundsRequest, containerSize]);
 
   // Sync Konva Transformer attached nodes via stage.findOne('#' + id)
   useEffect(() => {
@@ -1260,6 +1297,14 @@ export function BoardCanvas({
     return displayObjectsById.get(selectedIds[0])?.color ?? null;
   }, [selectedIds, displayObjectsById]);
 
+  const selectedStickyIds = useMemo(
+    () =>
+      selectedIds.filter(
+        (id) => displayObjectsById.get(id)?.type === 'sticky'
+      ),
+    [selectedIds, displayObjectsById]
+  );
+
   const isDraggableMode =
     canEdit &&
     activeTool === 'select' &&
@@ -1305,6 +1350,7 @@ export function BoardCanvas({
       {/* Top Contextual Properties Bar */}
       <PropertiesBar
         selectedCount={selectedIds.length}
+        selectedStickyCount={selectedStickyIds.length}
         activeColor={activeSelectedColor}
         canEdit={canEdit}
         canComment={canComment}
@@ -1318,6 +1364,11 @@ export function BoardCanvas({
             onOpenObjectComments(selectedIds[0]);
           }
         }}
+        onAiClusterSelected={
+          onQuickClusterStickies
+            ? () => onQuickClusterStickies(selectedStickyIds)
+            : undefined
+        }
       />
 
       {/* Connector Mode Hint Pill */}

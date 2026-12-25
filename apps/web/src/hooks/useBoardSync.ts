@@ -33,6 +33,7 @@ const PRESENCE_PALETTE = [
 ];
 
 const CURSOR_THROTTLE_MS = 40;
+const MESSAGE_AI_BATCH = 100;
 const MESSAGE_BOARD_EVENT = 101;
 
 export function deterministicColor(id: string): string {
@@ -200,7 +201,19 @@ export function useBoardSync({
     providerRef.current = provider;
     setProviderState(provider);
 
-    // Register custom MESSAGE_BOARD_EVENT (101) handler for live comments, notifications & version restores
+    // Register custom MESSAGE_AI_BATCH (100) handler for single-step undoable AI edits
+    provider.messageHandlers[MESSAGE_AI_BATCH] = (_encoder, decoder) => {
+      try {
+        const update = decoding.readVarUint8Array(decoder);
+        undoManager.stopCapturing();
+        Y.applyUpdate(ydoc, update, 'ai-facilitator');
+        undoManager.stopCapturing();
+      } catch (err) {
+        console.error('[useBoardSync] Failed applying AI batch 100:', err);
+      }
+    };
+
+    // Register custom MESSAGE_BOARD_EVENT (101) handler for live comments, notifications, version restores & AI progress
     provider.messageHandlers[MESSAGE_BOARD_EVENT] = (_encoder, decoder) => {
       try {
         const raw = decoding.readVarString(decoder);

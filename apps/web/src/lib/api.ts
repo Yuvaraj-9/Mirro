@@ -1,4 +1,6 @@
 import type {
+  AiJobDetailResponse,
+  AiJobEnqueueResponse,
   AuthResponse,
   Board,
   BoardComment,
@@ -224,6 +226,37 @@ export const api = {
       return request<{ updated: number }>('/api/notifications/read-all', {
         method: 'POST',
       });
+    },
+  },
+
+  ai: {
+    cluster(boardId: string, selectedIds?: string[]) {
+      return request<AiJobEnqueueResponse>(`/api/boards/${boardId}/ai/cluster`, {
+        method: 'POST',
+        body: JSON.stringify(
+          selectedIds && selectedIds.length > 0 ? { selectedIds } : {}
+        ),
+      });
+    },
+    diagram(boardId: string, prompt: string) {
+      return request<AiJobEnqueueResponse>(`/api/boards/${boardId}/ai/diagram`, {
+        method: 'POST',
+        body: JSON.stringify({ prompt }),
+      });
+    },
+    summarize(boardId: string) {
+      return request<AiJobEnqueueResponse>(
+        `/api/boards/${boardId}/ai/summarize`,
+        {
+          method: 'POST',
+          body: JSON.stringify({}),
+        }
+      );
+    },
+    getJob(boardId: string, jobId: string) {
+      return request<AiJobDetailResponse>(
+        `/api/boards/${boardId}/ai/jobs/${encodeURIComponent(jobId)}`
+      );
     },
   },
 

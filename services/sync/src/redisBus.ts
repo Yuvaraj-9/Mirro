@@ -3,7 +3,9 @@ import { config } from './config';
 
 interface BinaryRedisEnvelope {
   instanceId: string;
-  data: string; // base64-encoded binary payload
+  data?: string;
+  updateBase64?: string;
+  isAiBatch?: boolean;
 }
 
 interface EventRedisEnvelope {
@@ -11,13 +13,14 @@ interface EventRedisEnvelope {
   payload: Record<string, unknown>;
 }
 
+type UpdateChannelHandler = (payload: Uint8Array, isAiBatch: boolean) => void;
 type BinaryChannelHandler = (payload: Uint8Array) => void;
 type EventChannelHandler = (payload: Record<string, unknown>) => void;
 
 export class RedisSyncBus {
   private readonly pub: Redis;
   private readonly sub: Redis;
-  private readonly updateHandlers = new Map<string, BinaryChannelHandler>();
+  private readonly updateHandlers = new Map<string, UpdateChannelHandler>();
   private readonly awarenessHandlers = new Map<string, BinaryChannelHandler>();
   private readonly eventHandlers = new Map<string, EventChannelHandler>();
 
@@ -27,7 +30,6 @@ export class RedisSyncBus {
 
     this.sub.on('message', (channel: string, rawMessage: string) => {
       try {
-        // Channel format: mirro:board:<boardId>:(updates|awareness|events)
         const match = /^mirro:board:([^:]+):(updates|awareness|events)$/.exec(
           channel
         );
@@ -49,10 +51,12 @@ export class RedisSyncBus {
         if (!envelope || envelope.instanceId === config.INSTANCE_ID) {
           return;
         }
-        const bytes = new Uint8Array(Buffer.from(envelope.data, 'base64'));
+        const b64 = envelope.updateBase64 ?? envelope.data ?? '';
+        if (!b64) return;
+        const bytes = new Uint8Array(Buffer.from(b64, 'base64'));
 
         if (kind === 'updates') {
-          this.updateHandlers.get(boardId)?.(bytes);
+          this.updateHandlers.get(boardId)?.(bytes, Boolean(envelope.isAiBatch));
         } else if (kind === 'awareness') {
           this.awarenessHandlers.get(boardId)?.(bytes);
         }
@@ -80,7 +84,7 @@ export class RedisSyncBus {
 
   async subscribeBoard(
     boardId: string,
-    onRemoteUpdate: BinaryChannelHandler,
+    onRemoteUpdate: UpdateChannelHandler,
     onRemoteAwareness: BinaryChannelHandler,
     onRemoteEvent: EventChannelHandler
   ): Promise<void> {
@@ -105,10 +109,13 @@ export class RedisSyncBus {
     );
   }
 
-  publishUpdate(boardId: string, update: Uint8Array): void {
+  publishUpdate(boardId: string, update: Uint8Array, isAiBatch = false): void {
+    const b64 = Buffer.from(update).toString('base64');
     const envelope: BinaryRedisEnvelope = {
       instanceId: config.INSTANCE_ID,
-      data: Buffer.from(update).toString('base64'),
+      data: b64,
+      updateBase64: b64,
+      isAiBatch,
     };
     this.pub
       .publish(this.updatesChannel(boardId), JSON.stringify(envelope))

@@ -5,6 +5,7 @@ import { config } from './config';
 import { PersistenceService } from './persistence';
 import { RedisSyncBus } from './redisBus';
 import {
+  encodeAiBatch,
   encodeAwarenessMessage,
   encodeBoardEvent,
   encodeSyncUpdate,
@@ -36,7 +37,6 @@ export class BoardRoom {
     this.boardId = boardId;
     this.doc = new Y.Doc();
     this.awareness = new awarenessProtocol.Awareness(this.doc);
-    // Server Y.Doc itself is not a user cursor/presence peer
     this.awareness.setLocalState(null);
   }
 
@@ -105,6 +105,25 @@ export class BoardManager {
     }
   }
 
+  broadcastAiBatch(
+    room: BoardRoom,
+    update: Uint8Array,
+    fromRedis = false
+  ): void {
+    if (!room.isDestroyed && room.clients.size > 0) {
+      const wireFrame = encodeAiBatch(update);
+      for (const ws of room.clients.keys()) {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(wireFrame);
+        }
+      }
+    }
+
+    if (!fromRedis) {
+      this.redisBus.publishUpdate(room.boardId, update, true);
+    }
+  }
+
   broadcastBoardEvent(
     boardId: string,
     eventPayload: Record<string, unknown>,
@@ -157,22 +176,32 @@ export class BoardManager {
         return;
       }
 
-      // Broadcast binary Yjs update immediately to local WebSocket peers (except sender)
-      const wireMsg = encodeSyncUpdate(update);
-      for (const ws of room.clients.keys()) {
-        if (ws !== origin && ws.readyState === WebSocket.OPEN) {
-          ws.send(wireMsg);
-        }
-      }
-
-      if (origin === 'redis-remote') {
+      if (origin === 'redis-remote-ai') {
+        // Remote instance applied an AI batch: relay on channel 100 locally, skip DB double-write
+        this.broadcastAiBatch(room, update, true);
         return;
       }
 
-      // Publish to cross-instance Redis channel
-      this.redisBus.publishUpdate(boardId, update);
+      if (origin === 'ai-facilitator') {
+        // Local AI transaction: broadcast on MESSAGE_AI_BATCH = 100 (NOT MESSAGE_SYNC = 0!)
+        this.broadcastAiBatch(room, update, false);
+      } else {
+        // Standard CRDT update: broadcast binary MESSAGE_SYNC = 0 to local peers (except sender)
+        const wireMsg = encodeSyncUpdate(update);
+        for (const ws of room.clients.keys()) {
+          if (ws !== origin && ws.readyState === WebSocket.OPEN) {
+            ws.send(wireMsg);
+          }
+        }
 
-      // Enqueue serialized PostgreSQL persistence & threshold compaction
+        if (origin === 'redis-remote') {
+          return;
+        }
+
+        this.redisBus.publishUpdate(boardId, update, false);
+      }
+
+      // Enqueue serialized PostgreSQL persistence & threshold compaction (including AI batches!)
       const updateCopy = new Uint8Array(update);
       void room.enqueueWrite(async () => {
         const seq = await this.persistence.appendUpdate(boardId, updateCopy);
@@ -240,9 +269,13 @@ export class BoardManager {
     // 4. Subscribe to Redis cross-instance channels (updates, awareness, events)
     await this.redisBus.subscribeBoard(
       boardId,
-      (remoteUpdate) => {
+      (remoteUpdate, isAiBatch) => {
         if (!room.isDestroyed) {
-          Y.applyUpdate(room.doc, remoteUpdate, 'redis-remote');
+          Y.applyUpdate(
+            room.doc,
+            remoteUpdate,
+            isAiBatch ? 'redis-remote-ai' : 'redis-remote'
+          );
         }
       },
       (remoteAwareness) => {

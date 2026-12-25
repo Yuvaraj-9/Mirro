@@ -35,3 +35,7 @@ app:
 sync:
   server:
     url: ${SYNC_SERVER_INTERNAL_URL:http://localhost:4000}
+
+ai:
+  worker:
+    url: ${AI_WORKER_URL:http://localhost:4001}

@@ -5,7 +5,7 @@ import * as encoding from 'lib0/encoding';
 
 export const MESSAGE_SYNC = 0;
 export const MESSAGE_AWARENESS = 1;
-export const MESSAGE_AI_BATCH = 100; // Reserved for Day 5 undoable AI updates
+export const MESSAGE_AI_BATCH = 100; // Undoable AI updates applied with origin 'ai-facilitator'
 export const MESSAGE_BOARD_EVENT = 101; // Custom live board events (comments, versions, notifications, AI progress)
 
 export function encodeSyncStep1(doc: Y.Doc): Uint8Array {
@@ -32,6 +32,13 @@ export function encodeAwarenessMessage(
     encoder,
     awarenessProtocol.encodeAwarenessUpdate(awareness, clientIds)
   );
+  return encoding.toUint8Array(encoder);
+}
+
+export function encodeAiBatch(update: Uint8Array): Uint8Array {
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, MESSAGE_AI_BATCH);
+  encoding.writeVarUint8Array(encoder, update);
   return encoding.toUint8Array(encoder);
 }
 
