@@ -6,6 +6,37 @@ This document explains the core distributed-systems design choices behind **Mirr
 
 ## 1. Multi-Service Architecture & Data Flow
 
+```mermaid
+flowchart LR
+  Browser["Web Client (React-Konva + Yjs + IndexedDB)"]
+  Vercel["Vercel Edge (/api/* Proxy + SPA)"]
+  Api["Core API (Spring Boot 3, :8080)"]
+  Nginx["Nginx WS Load Balancer (:4000)"]
+  Sync1["Sync Instance 1 (Yjs WS)"]
+  Sync2["Sync Instance 2 (Yjs WS)"]
+  Redis["Redis 7 (Pub/Sub + BullMQ)"]
+  AiWorker["Async AI Worker (BullMQ + Dagre, :4001)"]
+  Gemini["Gemini Developer API"]
+  Pg["PostgreSQL 16 (Flyway V1/V2)"]
+
+  Browser -- "HTTPS /api/*" --> Vercel
+  Vercel -- "Rewrite /api/:path*" --> Api
+  Browser -- "WSS (y-websocket + 100/101)" --> Nginx
+  Nginx --> Sync1
+  Nginx --> Sync2
+  Api -- "X-Internal-Secret Bridge" --> Sync1
+  Api -- "Enqueue AI Jobs (202)" --> AiWorker
+  Api --> Pg
+  Sync1 <--> Redis
+  Sync2 <--> Redis
+  Sync1 --> Pg
+  Sync2 --> Pg
+  AiWorker <--> Redis
+  AiWorker -- "Structured JSON" --> Gemini
+  AiWorker -- "ai-apply / events" --> Sync1
+  AiWorker -- "Critique Comments" --> Api
+```
+
 Mirro separates control-plane state, real-time CRDT synchronization, and asynchronous LLM work into four focused services:
 
 | Service | Stack | Port | Responsibility |
@@ -107,3 +138,35 @@ Mirro enforces its role hierarchy (`owner` > `editor` > `commenter` > `viewer`) 
 - **Sync WebSocket Handshake:** Verifies the HS256 JWT signature and calls `GET /api/internal/boards/{boardId}/access?userId=...` with `X-Internal-Secret` during HTTP `upgrade`. Unauthorized connections are rejected with `401` / `403`.
 - **Socket-Level Write Blocking:** On every incoming `MESSAGE_SYNC` frame, if `client.role` is `'viewer'` or `'commenter'`, `syncStep2` (`1`) and `update` (`2`) frames are dropped silently while `syncStep1` (`0`) stays allowed so read-only users always receive live updates.
 - **Internal Service Endpoints:** All `/api/internal/*` and `/internal/*` routes require `X-Internal-Secret` validated via constant-time comparison (`MessageDigest.isEqual` / `crypto.timingSafeEqual`).
+
+---
+
+## 7. Data Model
+
+### Relational & Binary Persistence Schema (PostgreSQL 16, Flyway `V1` + `V2`)
+
+| Group | Table | Key Columns & Purpose |
+| --- | --- | --- |
+| **Auth & Tenancy** | `users` | `id (UUID PK)`, `email (UNIQUE)`, `name`, `password_hash (BCrypt)` |
+| | `workspaces`, `workspace_members` | Workspace ownership & inherited roles (`owner`, `editor`, `commenter`, `viewer`) |
+| | `boards`, `board_members`, `board_share_links` | Board metadata, per-board role overrides, revocable token share links |
+| **CRDT Persistence** | `board_snapshots` | `board_id (PK)`, `snapshot_data (BYTEA)`, `last_update_seq (BIGINT)` |
+| | `board_updates` | `seq (BIGSERIAL PK)`, `board_id`, `update_data (BYTEA)`, index `(board_id, seq)` |
+| **Version History** | `board_versions` | `id (UUID PK)`, `board_id`, `label`, `snapshot_data (BYTEA)`, `created_by`, index `(board_id, created_at DESC)` |
+| **Collaboration** | `comments` | `id (UUID PK)`, `board_id`, `object_id`, `parent_id`, `author_id`, `content`, `resolved` |
+| | `notifications` | `id (UUID PK)`, `user_id`, `board_id`, `comment_id`, `message`, `is_read`, index `(user_id, is_read, created_at DESC)` |
+
+### Canonical Yjs CRDT Object Schema (`ydoc.getMap('objects')`)
+Each entry is a nested `Y.Map` keyed by UUID `id` with canonical fields: `id`, `type` (`sticky | rect | ellipse | text | connector | frame`), `x`, `y`, `w`, `h`, `text`, `color`, `fromId`, `toId`, `points`, `parentId`, `zIndex`, `createdBy`, `updatedAt`.
+
+---
+
+## 8. Key Architectural Trade-Offs
+
+| Decision | Chosen Approach | Alternative Considered | Trade-Off & Rationale |
+| --- | --- | --- | --- |
+| **Service Split** | Spring Boot Core API + Node.js Yjs Sync + Node.js AI Worker | Single monolithic backend | Adds internal HTTP/Redis hops (`X-Internal-Secret`), but lets each layer use its strongest ecosystem (Spring Security/JPA/Flyway for RBAC & data integrity; native JS `yjs`/BullMQ for CRDTs & queues). |
+| **Conflict Resolution** | Yjs nested `Y.Map` per object | Operational Transformation (OT) or whole-object JSON replacement | Slightly larger binary payloads than plain JSON, but enables lock-free offline IndexedDB merges and property-level concurrent edits (`x`/`y` vs `text`) without a central lock manager. |
+| **CRDT Storage** | Append-only `board_updates` + transactional compaction into `board_snapshots` | Rewriting full snapshot on every keystroke | Requires a serialized per-room write queue to avoid write/compaction races, but keeps writes O(1) while guaranteeing `< 250 ms` cold loads at 2,000 objects. |
+| **Async AI & Undo** | BullMQ queue + single-transaction `ai-apply` over `MESSAGE_AI_BATCH = 100` | Synchronous HTTP LLM call returning shapes to one browser | Introduces custom binary frame `100` alongside `y-websocket`, but prevents HTTP timeouts, streams progress to all teammates, and guarantees 1-click cross-user `Ctrl+Z` undo. |
+| **Canvas Rendering** | React-Konva with 300px viewport culling, CSS dot grid, dynamic shadow/LOD budget | Drawing grid & all 2,000 shapes every frame | Slight complexity in coordinate culling/zoom LOD, but keeps pan/zoom smooth at 60 FPS even on dense 2,000-object boards. |

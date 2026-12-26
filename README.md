@@ -96,6 +96,16 @@ docker compose -f docker-compose.scale.yml up --build -d
 
 ## Verification Suites & Eval Hooks
 
+### Test Logins & Instant 4-Role Eval Session
+You can either register a new account directly at `/register` on the live app (`https://mirroai.vercel.app/register`) or mint a fresh board with 4 pre-assigned role accounts (`owner`, `editor`, `commenter`, `viewer`) in one call when `ENABLE_EVAL_HOOKS=true`:
+
+```bash
+curl -X POST https://mirroai.vercel.app/api/eval/session
+```
+
+Response returns `board_id`, `owner_token`, `editor_token`, `commenter_token`, and `viewer_token`. Open any role directly in the browser via:
+`https://mirroai.vercel.app/board/<board_id>?token=<owner_token>`
+
 ```powershell
 # Day 1: Auth, RBAC & Eval Session Hook
 & "C:\Program Files\Git\bin\bash.exe" scripts/verify-day1.sh
@@ -112,6 +122,17 @@ node scripts/verify-day5.mjs
 # Day 6: Live Gemini check, AI Critique comments, 6-client stress test & 2-instance Redis sync
 node scripts/verify-day6.mjs
 ```
+
+---
+
+## AI Usage Log (Critical Engineering Entries)
+
+| Area | How AI Was Used | Human / Automated Verification |
+| --- | --- | --- |
+| **CRDT & Undoable AI Protocol** | Designed nested `Y.Map` object schema, `POST /internal/boards/:id/ai-apply`, and `MESSAGE_AI_BATCH = 100` wire framing so async AI edits remain 1-click undoable across all editors. | Verified via `scripts/verify-day2.mjs` & `scripts/verify-day5.mjs` (cross-user `editor.undo()`/`redo()`). |
+| **Canvas Performance & Resize Fix** | Implemented 300px-padded viewport culling, LOD/shadow budgets for 2,000 objects, and resolved Konva `<Transformer>` double `onTransformEnd` scale-reset conflict. | Verified via `scripts/verify-day4.mjs` (`241 ms` WS sync, `66 ms` REST GET at 2,000 objects) and `vite build`. |
+| **Async AI Worker & Fallback Chain** | Built BullMQ worker (`cluster`, `diagram` + Dagre, `summarize`, `critique`) and Gemini Developer API model fallback chain (`gemini-3.8-flash` → `gemini-3.5-flash-lite` → offline fallback). | Verified live Gemini responses (`usedFallback=false`) via `scripts/verify-day6.mjs`. |
+| **Production Deployment Hardening** | Migrated `services/sync` and `services/ai-worker` to `NodeNext` ESM `.js` imports for Node 20 Docker builds, added Vercel `/api/:path*` proxy rewrite, and fixed stale-token `401`/`403` WebSocket retry loops. | Verified via `npm run build` + `node dist/index.js` smoke tests and `mvn test-compile`. |
 
 ---
 
