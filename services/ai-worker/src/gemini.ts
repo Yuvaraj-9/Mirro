@@ -3,7 +3,14 @@ import { config } from './config';
 export interface GeminiCallResult<T> {
   data: T;
   usedFallback: boolean;
+  modelUsed: string | null;
 }
+
+const DEFAULT_MODEL_CHAIN = [
+  'gemini-3.8-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-helium',
+];
 
 function stripJsonFences(raw: string): string {
   const trimmed = raw.trim();
@@ -11,27 +18,36 @@ function stripJsonFences(raw: string): string {
   return fenceMatch ? fenceMatch[1].trim() : trimmed;
 }
 
-async function callGeminiEndpoint(
-  url: string,
+function buildModelChain(preferredModel: string): string[] {
+  const seen = new Set<string>();
+  const chain: string[] = [];
+  for (const m of [preferredModel, ...DEFAULT_MODEL_CHAIN]) {
+    const clean = (m || '').trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      chain.push(clean);
+    }
+  }
+  return chain;
+}
+
+async function callGeminiDeveloperApi(
+  modelName: string,
   apiKey: string,
   prompt: string,
-  signal: AbortSignal,
-  useBearer = false
+  signal: AbortSignal
 ): Promise<unknown> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Accept: 'application/json',
-  };
-  if (useBearer) {
-    headers['Authorization'] = `Bearer ${apiKey}`;
-  } else {
-    headers['x-goog-api-key'] = apiKey;
-  }
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+    modelName
+  )}:generateContent`;
 
   const response = await fetch(url, {
     method: 'POST',
     signal,
-    headers,
+    headers: {
+      'x-goog-api-key': apiKey,
+      'Content-Type': 'application/json',
+    },
     body: JSON.stringify({
       contents: [
         {
@@ -48,8 +64,17 @@ async function callGeminiEndpoint(
 
   if (!response.ok) {
     const bodyText = await response.text();
+    let detail = bodyText.slice(0, 400);
+    try {
+      const errJson = JSON.parse(bodyText) as { error?: { message?: string } };
+      if (errJson.error?.message) {
+        detail = errJson.error.message;
+      }
+    } catch {
+      // Keep raw snippet
+    }
     const err = new Error(
-      `Gemini HTTP ${response.status}: ${bodyText.slice(0, 300)}`
+      `Gemini Developer API HTTP ${response.status} (${modelName}): ${detail}`
     );
     (err as Error & { status?: number }).status = response.status;
     throw err;
@@ -69,7 +94,7 @@ async function callGeminiEndpoint(
       .join('') ?? '';
 
   if (!text.trim()) {
-    throw new Error('Gemini returned empty text candidate');
+    throw new Error(`Gemini (${modelName}) returned empty text candidate`);
   }
 
   return JSON.parse(stripJsonFences(text));
@@ -81,70 +106,53 @@ export async function generateStructuredJson<T>(
   fallbackFn: () => T
 ): Promise<GeminiCallResult<T>> {
   const apiKey = config.GEMINI_API_KEY;
-  const model = config.GEMINI_MODEL;
-
   if (!apiKey) {
     console.warn(
       '[Gemini] GEMINI_API_KEY is not configured; using deterministic fallback generator.'
     );
-    return { data: fallbackFn(), usedFallback: true };
+    return { data: fallbackFn(), usedFallback: true, modelUsed: null };
   }
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 25000);
+  const models = buildModelChain(config.GEMINI_MODEL);
 
-  const baseGenUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    model
-  )}:generateContent`;
-  const primaryUrl = `${baseGenUrl}?key=${encodeURIComponent(apiKey)}`;
+  for (const modelName of models) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 25000);
 
-  try {
-    let rawJson: unknown;
     try {
-      rawJson = await callGeminiEndpoint(
-        primaryUrl,
+      const rawJson = await callGeminiDeveloperApi(
+        modelName,
         apiKey,
         prompt,
-        controller.signal,
-        false
+        controller.signal
       );
-    } catch (primaryErr) {
-      // Support Google Cloud / Gemini Auth Keys (AQ.*) via Bearer or Vertex Express endpoint
-      if (apiKey.startsWith('AQ.')) {
-        try {
-          rawJson = await callGeminiEndpoint(
-            baseGenUrl,
-            apiKey,
-            prompt,
-            controller.signal,
-            true
-          );
-        } catch {
-          const vertexExpressUrl = `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(
-            model
-          )}:generateContent?key=${encodeURIComponent(apiKey)}`;
-          rawJson = await callGeminiEndpoint(
-            vertexExpressUrl,
-            apiKey,
-            prompt,
-            controller.signal,
-            false
-          );
-        }
-      } else {
-        throw primaryErr;
-      }
-    }
+      const validated = validate(rawJson);
+      console.log(`[Gemini] Success using live model=${modelName}`);
+      return { data: validated, usedFallback: false, modelUsed: modelName };
+    } catch (err) {
+      const status = (err as Error & { status?: number }).status;
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`[Gemini] Model attempt failed: ${msg}`);
 
-    const validated = validate(rawJson);
-    return { data: validated, usedFallback: false };
-  } catch (err) {
-    console.warn(
-      '[Gemini] API call or schema validation failed; falling back to deterministic generator:',
-      err instanceof Error ? err.message : err
-    );
-    return { data: fallbackFn(), usedFallback: true };
-  } finally {
-    clearTimeout(timeout);
+      // Retry next model in chain on 400, 404, 429, or schema/network errors
+      if (
+        status === 400 ||
+        status === 404 ||
+        status === 429 ||
+        status === undefined ||
+        status >= 500
+      ) {
+        continue;
+      }
+      // On 401/403 (bad key or revoked), abort chain immediately
+      break;
+    } finally {
+      clearTimeout(timeout);
+    }
   }
+
+  console.warn(
+    '[Gemini] All live model attempts failed; falling back to deterministic generator.'
+  );
+  return { data: fallbackFn(), usedFallback: true, modelUsed: null };
 }

@@ -145,6 +145,12 @@ class Day5AiIntegrationTest {
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("{}"))
                     .andExpect(status().isForbidden());
+
+            mockMvc.perform(post("/api/boards/" + boardId + "/ai/critique")
+                            .header("Authorization", "Bearer " + blockedToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{}"))
+                    .andExpect(status().isForbidden());
         }
 
         // 2. Empty diagram prompt returns 400 Bad Request for Editor/Owner
@@ -181,6 +187,12 @@ class Day5AiIntegrationTest {
                 .andExpect(status().isAccepted())
                 .andExpect(jsonPath("$.status").value("queued"))
                 .andExpect(jsonPath("$.action").value("summarize"));
+
+        mockMvc.perform(post("/api/boards/" + boardId + "/ai/critique")
+                        .header("Authorization", "Bearer " + editorToken))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.status").value("queued"))
+                .andExpect(jsonPath("$.action").value("critique"));
 
         // 4. Viewer+ can inspect AI job status (200), unknown job returns 404
         mockMvc.perform(get("/api/boards/" + boardId + "/ai/jobs/" + jobId)

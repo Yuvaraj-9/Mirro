@@ -8,6 +8,7 @@ import {
   Loader2,
   Lock,
   Network,
+  ShieldAlert,
   Sparkles,
   Undo2,
   X,
@@ -44,6 +45,7 @@ interface AiFacilitatorPanelProps {
   onTriggerCluster: (selectedIds?: string[]) => Promise<void>;
   onTriggerDiagram: (prompt: string) => Promise<void>;
   onTriggerSummarize: () => Promise<void>;
+  onTriggerCritique: () => Promise<void>;
   onFocusBounds: (bounds: CanvasBounds) => void;
   onUndo: () => void;
 }
@@ -104,6 +106,7 @@ export function AiFacilitatorPanel({
   onTriggerCluster,
   onTriggerDiagram,
   onTriggerSummarize,
+  onTriggerCritique,
   onFocusBounds,
   onUndo,
 }: AiFacilitatorPanelProps) {
@@ -172,6 +175,21 @@ export function AiFacilitatorPanel({
     } catch (err) {
       setLocalError(
         err instanceof Error ? err.message : 'Failed starting AI summary job'
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCritiqueClick = async () => {
+    if (!canEdit || isJobRunning || submitting) return;
+    setLocalError(null);
+    setSubmitting(true);
+    try {
+      await onTriggerCritique();
+    } catch (err) {
+      setLocalError(
+        err instanceof Error ? err.message : 'Failed starting AI critique job'
       );
     } finally {
       setSubmitting(false);
@@ -319,24 +337,24 @@ export function AiFacilitatorPanel({
         </div>
       )}
 
-      {/* 3 Mode Switcher Tabs */}
+      {/* 4 Mode Switcher Tabs */}
       <div
         role="tablist"
         aria-label="AI Facilitator capabilities"
-        className="mx-4 mt-3 grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1"
+        className="mx-4 mt-3 grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-1"
       >
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === 'cluster'}
           onClick={() => setActiveTab('cluster')}
-          className={`flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-semibold transition ${
+          className={`flex items-center justify-center gap-1 rounded-lg py-1.5 text-[11px] font-semibold transition ${
             activeTab === 'cluster'
               ? 'bg-white text-indigo-700 shadow-sm'
               : 'text-slate-600 hover:text-slate-900'
           }`}
         >
-          <Layers className="h-3.5 w-3.5" />
+          <Layers className="h-3 w-3" />
           <span>Cluster</span>
         </button>
 
@@ -345,13 +363,13 @@ export function AiFacilitatorPanel({
           role="tab"
           aria-selected={activeTab === 'diagram'}
           onClick={() => setActiveTab('diagram')}
-          className={`flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-semibold transition ${
+          className={`flex items-center justify-center gap-1 rounded-lg py-1.5 text-[11px] font-semibold transition ${
             activeTab === 'diagram'
               ? 'bg-white text-indigo-700 shadow-sm'
               : 'text-slate-600 hover:text-slate-900'
           }`}
         >
-          <Network className="h-3.5 w-3.5" />
+          <Network className="h-3 w-3" />
           <span>Diagram</span>
         </button>
 
@@ -360,14 +378,29 @@ export function AiFacilitatorPanel({
           role="tab"
           aria-selected={activeTab === 'summarize'}
           onClick={() => setActiveTab('summarize')}
-          className={`flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-semibold transition ${
+          className={`flex items-center justify-center gap-1 rounded-lg py-1.5 text-[11px] font-semibold transition ${
             activeTab === 'summarize'
               ? 'bg-white text-indigo-700 shadow-sm'
               : 'text-slate-600 hover:text-slate-900'
           }`}
         >
-          <FileText className="h-3.5 w-3.5" />
+          <FileText className="h-3 w-3" />
           <span>Summary</span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'critique'}
+          onClick={() => setActiveTab('critique')}
+          className={`flex items-center justify-center gap-1 rounded-lg py-1.5 text-[11px] font-semibold transition ${
+            activeTab === 'critique'
+              ? 'bg-white text-indigo-700 shadow-sm'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <ShieldAlert className="h-3 w-3" />
+          <span>Critique</span>
         </button>
       </div>
 
@@ -649,6 +682,53 @@ export function AiFacilitatorPanel({
                 )}
               </div>
             )}
+          </div>
+        )}
+
+        {/* TAB 4: CRITIQUE SYSTEM DESIGN */}
+        {activeTab === 'critique' && (
+          <div className="rounded-2xl border border-slate-200 bg-slate-50/60 p-4">
+            <div className="flex items-center gap-2">
+              <ShieldAlert className="h-4 w-4 text-violet-600" />
+              <h3 className="text-sm font-bold text-slate-900">
+                Critique System Design
+              </h3>
+            </div>
+            <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+              AI Principal Distributed Systems Architect reviews your diagram for
+              single points of failure, caching, rate limits, and scaling gaps —
+              leaving real anchored comment threads on your shapes.
+            </p>
+
+            {totalTextObjectCount === 0 && (
+              <p className="mt-2 text-[11px] font-medium text-amber-700">
+                Generate or add a diagram with labeled shapes first.
+              </p>
+            )}
+
+            <button
+              type="button"
+              disabled={
+                !canEdit ||
+                isJobRunning ||
+                submitting ||
+                totalTextObjectCount === 0
+              }
+              onClick={() => void handleCritiqueClick()}
+              className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:from-violet-500 hover:to-indigo-500 disabled:cursor-not-allowed disabled:from-slate-200 disabled:to-slate-200 disabled:text-slate-500 disabled:shadow-none"
+            >
+              {isJobRunning && activeJob?.action === 'critique' ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>Reviewing Architecture…</span>
+                </>
+              ) : (
+                <>
+                  <ShieldAlert className="h-4 w-4" />
+                  <span>Run Architecture Critique</span>
+                </>
+              )}
+            </button>
           </div>
         )}
       </div>

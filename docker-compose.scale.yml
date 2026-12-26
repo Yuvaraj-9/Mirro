@@ -1,0 +1,85 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: mirro-scale-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-mirro}
+      POSTGRES_USER: ${POSTGRES_USER:-mirro}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mirro_secret}
+    ports:
+      - "5432:5432"
+    volumes:
+      - mirro_scale_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mirro} -d ${POSTGRES_DB:-mirro}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: mirro-scale-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - mirro_scale_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  sync-1:
+    build: ./services/sync
+    environment:
+      INSTANCE_ID: sync-1
+      PORT: 4001
+      SYNC_PORT: 4001
+      DATABASE_URL: postgresql://${POSTGRES_USER:-mirro}:${POSTGRES_PASSWORD:-mirro_secret}@postgres:5432/${POSTGRES_DB:-mirro}
+      REDIS_URL: redis://redis:6379
+      CORE_API_URL: http://host.docker.internal:8080
+      JWT_SECRET: ${JWT_SECRET:-mirro-dev-super-secret-hs256-signing-key-2026-min-32-chars}
+      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-mirro-internal-service-secret-2026}
+      COMPACTION_THRESHOLD: ${COMPACTION_THRESHOLD:-50}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    expose:
+      - "4001"
+
+  sync-2:
+    build: ./services/sync
+    environment:
+      INSTANCE_ID: sync-2
+      PORT: 4002
+      SYNC_PORT: 4002
+      DATABASE_URL: postgresql://${POSTGRES_USER:-mirro}:${POSTGRES_PASSWORD:-mirro_secret}@postgres:5432/${POSTGRES_DB:-mirro}
+      REDIS_URL: redis://redis:6379
+      CORE_API_URL: http://host.docker.internal:8080
+      JWT_SECRET: ${JWT_SECRET:-mirro-dev-super-secret-hs256-signing-key-2026-min-32-chars}
+      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-mirro-internal-service-secret-2026}
+      COMPACTION_THRESHOLD: ${COMPACTION_THRESHOLD:-50}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    expose:
+      - "4002"
+
+  nginx-sync-lb:
+    image: nginx:1.27-alpine
+    container_name: mirro-nginx-sync-lb
+    ports:
+      - "4000:4000"
+    volumes:
+      - ./infra/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - sync-1
+      - sync-2
+
+volumes:
+  mirro_scale_pgdata:
+  mirro_scale_redisdata:

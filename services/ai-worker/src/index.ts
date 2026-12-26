@@ -10,7 +10,12 @@ import type {
   AiJobStatus,
 } from './types';
 
-const VALID_ACTIONS: readonly AiAction[] = ['cluster', 'diagram', 'summarize'];
+const VALID_ACTIONS: readonly AiAction[] = [
+  'cluster',
+  'diagram',
+  'summarize',
+  'critique',
+];
 
 function verifyInternalSecret(provided: string | undefined): boolean {
   if (!provided) return false;
@@ -68,7 +73,7 @@ app.post('/internal/ai/jobs', async (req: Request, res: Response) => {
     !(VALID_ACTIONS as readonly string[]).includes(body.action)
   ) {
     res.status(400).json({
-      error: 'action must be cluster, diagram, or summarize',
+      error: 'action must be cluster, diagram, summarize, or critique',
       status: 400,
     });
     return;

@@ -387,6 +387,47 @@ export function useBoardSync({
     [canEdit, user]
   );
 
+  const createObjectsBatch = useCallback(
+    (inputs: CreateObjectInput[]): string[] => {
+      const ydoc = docRef.current;
+      if (!ydoc || !canEdit || !user || inputs.length === 0) return [];
+
+      const yObjects = ydoc.getMap<Y.Map<unknown>>('objects');
+      const createdIds: string[] = [];
+      const now = Date.now();
+
+      undoManagerRef.current?.stopCapturing();
+      ydoc.transact(() => {
+        for (const input of inputs) {
+          const id = input.id ?? generateUuid();
+          const defaults = OBJECT_DEFAULTS[input.type];
+          const yObj = new Y.Map<unknown>();
+          yObj.set('id', id);
+          yObj.set('type', input.type);
+          yObj.set('x', Math.round(input.x ?? 100));
+          yObj.set('y', Math.round(input.y ?? 100));
+          yObj.set('w', Math.round(input.w ?? defaults.w));
+          yObj.set('h', Math.round(input.h ?? defaults.h));
+          yObj.set('text', input.text ?? defaults.defaultText);
+          yObj.set('color', input.color ?? defaults.color);
+          yObj.set('fromId', input.fromId ?? null);
+          yObj.set('toId', input.toId ?? null);
+          yObj.set('points', input.points ?? null);
+          yObj.set('parentId', input.parentId ?? null);
+          yObj.set('zIndex', input.zIndex ?? now);
+          yObj.set('createdBy', user.id);
+          yObj.set('updatedAt', now);
+          yObjects.set(id, yObj);
+          createdIds.push(id);
+        }
+      }, 'local');
+      undoManagerRef.current?.stopCapturing();
+
+      return createdIds;
+    },
+    [canEdit, user]
+  );
+
   const updateObject = useCallback(
     (objectId: string, partial: Partial<Omit<BoardObject, 'id'>>) => {
       const ydoc = docRef.current;
@@ -540,6 +581,7 @@ export function useBoardSync({
     redo,
     stopCapturing,
     createObject,
+    createObjectsBatch,
     updateObject,
     updateObjectsBatch,
     deleteObject,

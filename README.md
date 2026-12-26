@@ -1,84 +1,126 @@
 # Mirro — Collaborative AI Infinite Whiteboard
 
-Mirro is a production-grade, multi-service collaborative infinite whiteboard built with a polyglot architecture designed for real-time CRDT synchronization, strict role-based access control (RBAC), version history, object-anchored discussions, and single-step undoable asynchronous AI facilitation.
+Mirro is a production-grade, multi-service collaborative infinite whiteboard featuring real-time Yjs CRDT synchronization, strict server-side RBAC, version history with live CRDT restore, object-anchored comments and `@mentions`, async AI facilitation with single-step cross-user undo, full-board export (`PNG`/`SVG`/`PDF`), templates, voice-to-stickies, and horizontal WebSocket scaling via Redis Pub/Sub.
 
-## Monorepo Architecture
+See [ARCHITECTURE.md](./ARCHITECTURE.md) for the deep engineering defense.
 
-```text
-Mirro/
-├── apps/
-│   └── web/                 # React 18 + TypeScript + Vite + Tailwind v3 + React-Konva + Yjs Client (:5173)
-├── services/
-│   ├── api/                 # Java 21 + Spring Boot 3.3 Core REST API, RBAC & Orchestration (:8080)
-│   ├── sync/                # Node.js + TypeScript Yjs WebSocket CRDT Sync Engine (:4000)
-│   └── ai-worker/           # Node.js + TypeScript BullMQ + Gemini + Dagre Async AI Worker (:4001)
-├── scripts/
-│   ├── verify-day1.sh       # Day 1 Auth, RBAC & Eval Hook curl verification
-│   ├── verify-day2.mjs      # Day 2 CRDT concurrency, Socket RBAC & compaction verification
-│   ├── verify-day4.mjs      # Day 4 Live CRDT restore, @mentions & 2,000-object benchmark
-│   └── verify-day5.mjs      # Day 5 Async AI modes, live progress & cross-user single-step undo
-├── docker-compose.yml       # PostgreSQL 16 + Redis 7 with healthchecks & volumes
-└── .env.example             # Shared environment configuration template
-```
+---
 
-## Implemented Capabilities (Days 1–5)
+## Services Overview
 
-- **Infrastructure**: PostgreSQL 16 (`:5432`) and Redis 7 (`:6379`) via Docker Compose.
-- **Core API (`services/api`, port `8080`)**:
-  - Stateless HS256 JWT authentication, Workspaces, Boards, Member Management, Share Links, and `POST /api/eval/session`.
-  - Centralized `BoardPermissionService` enforcing hierarchical RBAC (`owner` > `editor` > `commenter` > `viewer`).
-  - CRDT-Native Object REST Endpoints (`GET/POST/PATCH/DELETE /api/boards/{boardId}/objects`) proxying through `SyncBridgeService`.
-  - Version History (`GET/POST /api/boards/{boardId}/versions`, non-destructive live CRDT `/restore`), Object-Anchored Comments/Threads/`@mentions`, and Real-Time Notifications (`/api/notifications`).
-  - AI Facilitator Orchestration (`POST /api/boards/{boardId}/ai/{cluster,diagram,summarize}` -> HTTP `202`, `GET /api/boards/{boardId}/ai/jobs/{jobId}`) via `AiWorkerBridgeService`.
-- **Realtime Sync Server (`services/sync`, port `4000`)**:
-  - Standard `y-websocket` binary protocol + custom channels `MESSAGE_AI_BATCH = 100` (undoable `'ai-facilitator'` CRDT batches) and `MESSAGE_BOARD_EVENT = 101` (live comments, restores, and AI progress).
-  - Socket-level RBAC, PostgreSQL `board_updates` + `board_snapshots` compaction, forward CRDT diff version restore, atomic `/internal/boards/:boardId/ai-apply`, and multi-instance Redis Pub/Sub relay.
-- **Async AI Facilitator Worker (`services/ai-worker`, port `4001`)**:
-  - BullMQ queue (`mirro-ai-jobs`, concurrency `4`) streaming `AI_JOB_PROGRESS` events (`queued` -> `analyzing` -> `generating` -> `applying` -> `completed`).
-  - Powered by Gemini structured JSON (`gemini-3.5-flash-lite`) with deterministic fallback: Sticky Note Theme Clustering, Dagre Auto-Layout Text-to-Diagram, and Board Summary with Priority Action Items.
-- **Web Client (`apps/web`, port `5173`)**:
-  - React-Konva infinite canvas (6 object types, 2,000-object viewport culling & LOD, 8-anchor resize `<Transformer>`, inline text overlay, live remote cursors/selections, IndexedDB offline persistence).
-  - Per-user `Y.UndoManager` tracking `Set(['local', 'ai-facilitator'])` for single-step `Ctrl+Z` undo of local and AI edits.
-  - Slide-over drawers for **AI Facilitator**, **Comments & @Mentions**, and **Version History**, plus live **Notification Bell**.
+| Service | Directory | Port | Tech Stack |
+| --- | --- | --- | --- |
+| **Web Client** | `apps/web` | `5173` | React 18, TypeScript, Vite, Tailwind CSS v3, React-Konva, Yjs, IndexedDB, jsPDF |
+| **Core API** | `services/api` | `8080` | Java 21, Spring Boot 3.3, Spring Security, JPA, Flyway, PostgreSQL 16 |
+| **Realtime Sync** | `services/sync` | `4000` | Node.js 20+, TypeScript, `ws`, `yjs`, `y-protocols`, `lib0`, `pg`, `ioredis` |
+| **Async AI Worker** | `services/ai-worker` | `4001` | Node.js 20+, TypeScript, BullMQ, `ioredis`, `@dagrejs/dagre`, Gemini Developer API |
+| **Load Balancer (Scale Mode)** | `infra/nginx.conf` | `4000` | Nginx 1.27 Alpine reverse proxy fronting `sync-1` and `sync-2` |
 
-## Local Setup & Running All 4 Services
+---
 
-### 1. Start Infrastructure
+## Local Quickstart (All 4 Services)
+
+### 1. Configure Environment
+Copy `.env.example` to `.env` (gitignored) and add your Google AI Studio key to `GEMINI_API_KEY`:
+
 ```powershell
-docker compose up -d
+Copy-Item .env.example .env
 ```
 
-### 2. Start Realtime Sync Server (`:4000`)
+### 2. Start PostgreSQL 16 & Redis 7
+```powershell
+docker compose up -d --wait
+```
+
+### 3. Start Realtime Sync Server (`:4000`)
 ```powershell
 cd services/sync
 npm install
 npm start
 ```
 
-### 3. Start Async AI Worker (`:4001`)
+### 4. Start Async AI Worker (`:4001`)
 ```powershell
 cd services/ai-worker
 npm install
 npm start
 ```
 
-### 4. Start Spring Boot Core API (`:8080`)
+### 5. Start Spring Boot Core API (`:8080`)
 ```powershell
 $env:ENABLE_EVAL_HOOKS = "true"
 mvn -f services/api/pom.xml spring-boot:run
 ```
 
-### 5. Start React Web Client (`:5173`)
+### 6. Start React Web Client (`:5173`)
 ```powershell
 cd apps/web
 npm install
 npm run dev
 ```
 
-### 6. Run Verification Suites
+### Scaled 2-Instance Sync Mode (Redis Pub/Sub + Nginx)
 ```powershell
-& "C:\Program Files\Git\bin\bash.exe" scripts/verify-day1.sh
-node scripts/verify-day2.mjs
-node scripts/verify-day4.mjs
-node scripts/verify-day5.mjs
+docker compose -f docker-compose.scale.yml up --build -d
 ```
+
+---
+
+## Environment Variables
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `DATABASE_URL` | `postgresql://mirro:mirro_secret@localhost:5432/mirro` | Sync Server PostgreSQL connection string |
+| `SPRING_DATASOURCE_URL` | `jdbc:postgresql://localhost:5432/mirro` | Spring Boot JDBC URL |
+| `REDIS_URL` | `redis://localhost:6379` | Redis Pub/Sub & BullMQ queue broker |
+| `JWT_SECRET` | dev 32+ char fallback | Shared HS256 secret across Core API & Sync Server |
+| `INTERNAL_API_SECRET` | dev secret | Shared `X-Internal-Secret` for internal service bridges |
+| `ENABLE_EVAL_HOOKS` | `false` (`true` in `.env.example`) | Gates `POST /api/eval/session` and `/api/eval/boards/{id}/seed` |
+| `COMPACTION_THRESHOLD` | `50` | Number of `board_updates` before snapshot compaction |
+| `SYNC_SERVER_INTERNAL_URL` | `http://localhost:4000` | Core API & AI Worker → Sync Server base URL |
+| `CORE_API_URL` | `http://localhost:8080` | Sync Server & AI Worker → Core API base URL |
+| `AI_WORKER_URL` | `http://localhost:4001` | Core API → AI Worker base URL |
+| `GEMINI_API_KEY` | *(blank)* | Google AI Studio key (`x-goog-api-key` header) |
+| `GEMINI_MODEL` | `gemini-3.8-flash` | Preferred Gemini model (chains to `gemini-3.5-flash-lite`, `gemini-helium`) |
+| `VITE_API_URL` | `http://localhost:8080` | Web Client REST API URL |
+| `VITE_SYNC_URL` | `ws://localhost:4000` | Web Client WebSocket URL |
+
+---
+
+## Verification Suites & Eval Hooks
+
+```powershell
+# Day 1: Auth, RBAC & Eval Session Hook
+& "C:\Program Files\Git\bin\bash.exe" scripts/verify-day1.sh
+
+# Day 2: CRDT concurrency, Socket RBAC, compaction & restart persistence
+node scripts/verify-day2.mjs
+
+# Day 4: Live CRDT version restore, @mentions & 2,000-object benchmark
+node scripts/verify-day4.mjs
+
+# Day 5: Async AI modes (Diagram, Cluster, Summary) & cross-user single-step undo
+node scripts/verify-day5.mjs
+
+# Day 6: Live Gemini check, AI Critique comments, 6-client stress test & 2-instance Redis sync
+node scripts/verify-day6.mjs
+```
+
+---
+
+## Feature Checklist
+
+- [x] Monorepo, Docker Compose (PostgreSQL 16 + Redis 7), Flyway migrations (`V1`, `V2`)
+- [x] JWT Auth, Workspaces, Boards, Share Links, strict server-side RBAC (`owner`/`editor`/`commenter`/`viewer`)
+- [x] Mandatory Eval Hooks (`POST /api/eval/session`, `GET/POST/PATCH/DELETE /api/boards/{id}/objects`, `POST /api/eval/boards/{id}/seed`)
+- [x] Yjs WebSocket CRDT Sync Engine, socket-level read-only enforcement, binary snapshot compaction, IndexedDB offline merge
+- [x] React-Konva infinite canvas (6 object types, 8-anchor resize `<Transformer>`, inline text editing, live cursors & selections, 2,000-object viewport culling)
+- [x] Per-user `Y.UndoManager` tracking `'local'` and `'ai-facilitator'`
+- [x] Version History with non-destructive live forward CRDT diff restore
+- [x] Object-anchored Comments, threaded replies, `@mentions`, and live Notification Bell
+- [x] Async AI Facilitator (BullMQ + Gemini Developer API + Dagre auto-layout): Cluster Stickies, Text-to-Diagram, Board Summary with Action Items
+- [x] **G1:** Full-board Export (`PNG 2x`, standalone `SVG`, aspect-ratio-matched `PDF`) & Templates (`Sprint Retrospective`, `User Journey Map`, `System Architecture Starter`)
+- [x] **Bonus 1:** AI **"Critique My System Design"** leaving real object-anchored comments
+- [x] **Bonus 2:** **Voice to Sticky Notes** (`SpeechRecognition` + interim preview + text fallback)
+- [x] **Bonus 3:** **2-Instance Realtime Sync Scaling** via Redis Pub/Sub (`docker-compose.scale.yml` + `infra/nginx.conf`)
+- [x] Production multi-stage `Dockerfile`s (`api`, `sync`, `ai-worker`) & `apps/web/vercel.json`

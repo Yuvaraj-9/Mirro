@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type Konva from 'konva';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeft,
   Check,
   Compass,
+  Download,
   History,
+  LayoutTemplate,
   Loader2,
   Lock,
   MessageSquare,
@@ -48,7 +51,13 @@ import {
   ActiveAiJobView,
   AiFacilitatorPanel,
 } from '../components/panels/AiFacilitatorPanel';
-import { useBoardSync } from '../hooks/useBoardSync';
+import { TemplatesModal } from '../components/panels/TemplatesModal';
+import {
+  exportBoardAsPdf,
+  exportBoardAsPng,
+  exportBoardAsSvg,
+} from '../utils/exportBoard';
+import { CreateObjectInput, useBoardSync } from '../hooks/useBoardSync';
 
 interface AiCompletionToast {
   jobId: string;
@@ -65,6 +74,8 @@ function actionPastLabel(action: AiAction): string {
       return 'AI generated diagram';
     case 'summarize':
       return 'AI summarized board';
+    case 'critique':
+      return 'AI Architect posted design review comments';
   }
 }
 
@@ -83,6 +94,9 @@ export function BoardPage() {
   const [titleError, setTitleError] = useState<string | null>(null);
 
   const [shareOpen, setShareOpen] = useState(false);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const konvaStageRef = useRef<Konva.Stage | null>(null);
   const [activeRightPanel, setActiveRightPanel] = useState<
     'ai' | 'comments' | 'history' | null
   >(null);
@@ -214,6 +228,11 @@ export function BoardPage() {
           if (evt.bounds) {
             setFocusBoundsRequest({ bounds: evt.bounds, nonce: Date.now() });
           }
+          if (evt.action === 'critique') {
+            void loadComments(board.id);
+            setCommentFilterTab('all');
+            setActiveRightPanel('comments');
+          }
           showAiCompletionToast({
             jobId: evt.jobId,
             action: evt.action,
@@ -312,6 +331,7 @@ export function BoardPage() {
     redo,
     stopCapturing,
     createObject,
+    createObjectsBatch,
     updateObject,
     updateObjectsBatch,
     deleteObjects,
@@ -445,6 +465,27 @@ export function BoardPage() {
       message: 'Queued board summary…',
     });
   }, [board]);
+
+  const handleTriggerCritique = useCallback(async () => {
+    if (!board) return;
+    const queued = await api.ai.critique(board.id);
+    setActiveAiJob({
+      jobId: queued.jobId,
+      action: 'critique',
+      status: 'queued',
+      progress: 10,
+      message: 'Queued architecture critique…',
+    });
+  }, [board]);
+
+  const handleInsertTemplate = useCallback(
+    (items: CreateObjectInput[], bounds: CanvasBounds, label: string) => {
+      createObjectsBatch(items);
+      setFocusBoundsRequest({ bounds, nonce: Date.now() });
+      showTransientBanner(`Inserted "${label}" template (Ctrl+Z to undo)`);
+    },
+    [createObjectsBatch, showTransientBanner]
+  );
 
   const handleQuickClusterFromToolbar = useCallback(
     (stickyIds: string[]) => {
@@ -759,6 +800,90 @@ export function BoardPage() {
             <span className="hidden sm:inline">History</span>
           </button>
 
+          {/* Templates Modal Trigger */}
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => setTemplatesOpen(true)}
+              title="Insert a board template"
+              className="hidden items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 md:inline-flex"
+            >
+              <LayoutTemplate className="h-3.5 w-3.5" />
+              <span>Templates</span>
+            </button>
+          )}
+
+          {/* Export Dropdown (PNG 2x / SVG / PDF) */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setExportMenuOpen((v) => !v)}
+              title="Export full board"
+              aria-expanded={exportMenuOpen}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Export</span>
+            </button>
+
+            {exportMenuOpen && (
+              <div
+                role="menu"
+                onMouseLeave={() => setExportMenuOpen(false)}
+                className="absolute right-0 top-10 z-50 w-44 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    if (konvaStageRef.current) {
+                      exportBoardAsPng(
+                        konvaStageRef.current,
+                        objects,
+                        board.title
+                      );
+                    }
+                  }}
+                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  <span>Export PNG</span>
+                  <span className="text-[10px] text-slate-400">2x</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    exportBoardAsSvg(objects, board.title);
+                  }}
+                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  <span>Export SVG</span>
+                  <span className="text-[10px] text-slate-400">Vector</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    if (konvaStageRef.current) {
+                      exportBoardAsPdf(
+                        konvaStageRef.current,
+                        objects,
+                        board.title
+                      );
+                    }
+                  }}
+                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  <span>Export PDF</span>
+                  <span className="text-[10px] text-slate-400">A4</span>
+                </button>
+              </div>
+            )}
+          </div>
+
           {/* Real-Time Notification Bell */}
           <NotificationBell
             currentBoardId={board.id}
@@ -885,6 +1010,10 @@ export function BoardPage() {
           onRedo={redo}
           onStopCapturing={stopCapturing}
           onCreateObject={createObject}
+          onCreateObjectsBatch={createObjectsBatch}
+          onStageReady={(stage) => {
+            konvaStageRef.current = stage;
+          }}
           onUpdateObject={updateObject}
           onUpdateObjectsBatch={updateObjectsBatch}
           onDeleteObjects={deleteObjects}
@@ -909,6 +1038,7 @@ export function BoardPage() {
           onTriggerCluster={handleTriggerCluster}
           onTriggerDiagram={handleTriggerDiagram}
           onTriggerSummarize={handleTriggerSummarize}
+          onTriggerCritique={handleTriggerCritique}
           onFocusBounds={handleFocusBounds}
           onUndo={undo}
         />
@@ -952,6 +1082,13 @@ export function BoardPage() {
           }}
         />
       )}
+
+      <TemplatesModal
+        open={templatesOpen}
+        existingObjects={objects}
+        onClose={() => setTemplatesOpen(false)}
+        onInsertTemplate={handleInsertTemplate}
+      />
     </div>
   );
 }

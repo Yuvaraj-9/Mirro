@@ -5,6 +5,7 @@ import { AI_QUEUE_NAME, emitJobProgressEvent } from './queue';
 import { runClusterProcessor } from './processors/cluster';
 import { runDiagramProcessor } from './processors/diagram';
 import { runSummarizeProcessor } from './processors/summarize';
+import { runCritiqueProcessor } from './processors/critique';
 import type { AiJobData, AiJobProgressPayload, AiJobStatus } from './types';
 
 export const workerRedisConnection = new Redis(config.REDIS_URL, {
@@ -62,6 +63,13 @@ export function startAiWorker(): Worker<AiJobData> {
           });
         } else if (action === 'summarize') {
           result = await runSummarizeProcessor({
+            boardId,
+            userId,
+            jobId,
+            onStage: (s, p, m) => reportStage(s, p, m),
+          });
+        } else if (action === 'critique') {
+          result = await runCritiqueProcessor({
             boardId,
             userId,
             jobId,

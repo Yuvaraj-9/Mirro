@@ -1,4 +1,4 @@
-export type AiAction = 'cluster' | 'diagram' | 'summarize';
+export type AiAction = 'cluster' | 'diagram' | 'summarize' | 'critique';
 
 export type AiJobStatus =
   | 'queued'

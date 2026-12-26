@@ -76,6 +76,19 @@ public class AiFacilitatorController {
         return aiWorkerBridgeService.enqueueJob(boardId, user.id(), user.name(), "summarize", payload);
     }
 
+    @PostMapping("/critique")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public Map<String, Object> critiqueDesign(
+            @PathVariable UUID boardId,
+            @AuthenticationPrincipal AuthenticatedUser user,
+            @RequestBody(required = false) Map<String, Object> body
+    ) {
+        permissionService.requireRole(boardId, user.id(), BoardRole.EDITOR);
+
+        Map<String, Object> payload = body != null ? new LinkedHashMap<>(body) : Map.of();
+        return aiWorkerBridgeService.enqueueJob(boardId, user.id(), user.name(), "critique", payload);
+    }
+
     @GetMapping("/jobs/{jobId}")
     public Map<String, Object> getJobStatus(
             @PathVariable UUID boardId,

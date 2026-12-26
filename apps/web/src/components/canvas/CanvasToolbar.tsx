@@ -11,12 +11,14 @@ import {
   Type,
 } from 'lucide-react';
 import type { CanvasTool } from './types';
+import { VoiceStickyButton } from './VoiceStickyButton';
 
 interface CanvasToolbarProps {
   activeTool: CanvasTool;
   isSpacePanning: boolean;
   canEdit: boolean;
   onSelectTool: (tool: CanvasTool) => void;
+  onCreateStickiesFromVoice?: (ideas: string[]) => void;
 }
 
 const TOOLS: Array<{
@@ -41,6 +43,7 @@ export function CanvasToolbar({
   isSpacePanning,
   canEdit,
   onSelectTool,
+  onCreateStickiesFromVoice,
 }: CanvasToolbarProps) {
   const effectiveTool: CanvasTool = isSpacePanning ? 'hand' : activeTool;
 
@@ -100,6 +103,20 @@ export function CanvasToolbar({
             </React.Fragment>
           );
         })}
+
+        {canEdit && onCreateStickiesFromVoice && (
+          <>
+            <div
+              role="separator"
+              aria-orientation="horizontal"
+              className="my-0.5 border-t border-slate-200"
+            />
+            <VoiceStickyButton
+              canEdit={canEdit}
+              onCreateStickiesFromIdeas={onCreateStickiesFromVoice}
+            />
+          </>
+        )}
       </div>
 
       {!canEdit && (

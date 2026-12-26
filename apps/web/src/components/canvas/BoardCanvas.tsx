@@ -61,6 +61,8 @@ interface BoardCanvasProps {
   onRedo: () => void;
   onStopCapturing: () => void;
   onCreateObject: (input: CreateObjectInput) => string | null;
+  onCreateObjectsBatch?: (inputs: CreateObjectInput[]) => string[];
+  onStageReady?: (stage: Konva.Stage | null) => void;
   onUpdateObject: (
     id: string,
     partial: Partial<Omit<BoardObject, 'id'>>
@@ -189,6 +191,8 @@ export function BoardCanvas({
   onRedo,
   onStopCapturing,
   onCreateObject,
+  onCreateObjectsBatch,
+  onStageReady,
   onUpdateObject,
   onUpdateObjectsBatch,
   onDeleteObjects,
@@ -234,6 +238,11 @@ export function BoardCanvas({
   const dragSessionRef = useRef<DragSession | null>(null);
   const isTransformingRef = useRef(false);
   const suppressStageClickRef = useRef(false);
+
+  useEffect(() => {
+    onStageReady?.(stageRef.current);
+    return () => onStageReady?.(null);
+  }, [onStageReady]);
 
   // Measure container viewport using ResizeObserver
   useEffect(() => {
@@ -1320,6 +1329,51 @@ export function BoardCanvas({
     ? 'cursor-crosshair'
     : 'cursor-default';
 
+  const handleCreateStickiesFromVoice = useCallback(
+    (ideas: string[]) => {
+      if (!canEdit || ideas.length === 0) return;
+      const centerWorld = screenToWorld(
+        containerSize.width / 2,
+        containerSize.height / 2,
+        viewport
+      );
+      const palette = ['#FEF08A', '#DBEAFE', '#DCFCE7', '#FCE7F3', '#EDE9FE', '#FFEDD5'];
+      const cols = Math.min(3, Math.ceil(Math.sqrt(ideas.length)));
+      const rows = Math.ceil(ideas.length / cols);
+      const cardW = 200;
+      const cardH = 150;
+      const gap = 24;
+      const gridW = cols * cardW + (cols - 1) * gap;
+      const gridH = rows * cardH + (rows - 1) * gap;
+      const startX = Math.round(centerWorld.x - gridW / 2);
+      const startY = Math.round(centerWorld.y - gridH / 2);
+      const baseZ = Date.now();
+
+      const items: CreateObjectInput[] = ideas.map((idea, idx) => {
+        const col = idx % cols;
+        const row = Math.floor(idx / cols);
+        return {
+          type: 'sticky',
+          x: startX + col * (cardW + gap),
+          y: startY + row * (cardH + gap),
+          w: cardW,
+          h: cardH,
+          text: idea,
+          color: palette[idx % palette.length],
+          zIndex: baseZ + idx,
+        };
+      });
+
+      if (onCreateObjectsBatch) {
+        const createdIds = onCreateObjectsBatch(items);
+        if (createdIds.length > 0) setSelectedIds(createdIds);
+      } else {
+        for (const item of items) onCreateObject(item);
+      }
+    },
+    [canEdit, containerSize, viewport, onCreateObjectsBatch, onCreateObject]
+  );
+
   const gridSpacing = Math.max(8, 24 * viewport.scale);
   const dotRadius = Math.max(0.9, Math.min(2.2, 1.25 * viewport.scale));
 
@@ -1345,6 +1399,7 @@ export function BoardCanvas({
           setEditingId(null);
           setActiveTool(tool);
         }}
+        onCreateStickiesFromVoice={handleCreateStickiesFromVoice}
       />
 
       {/* Top Contextual Properties Bar */}

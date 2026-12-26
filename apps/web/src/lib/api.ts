@@ -253,6 +253,15 @@ export const api = {
         }
       );
     },
+    critique(boardId: string) {
+      return request<AiJobEnqueueResponse>(
+        `/api/boards/${boardId}/ai/critique`,
+        {
+          method: 'POST',
+          body: JSON.stringify({}),
+        }
+      );
+    },
     getJob(boardId: string, jobId: string) {
       return request<AiJobDetailResponse>(
         `/api/boards/${boardId}/ai/jobs/${encodeURIComponent(jobId)}`

@@ -141,8 +141,8 @@ export interface NotificationListResponse {
   unreadCount: number;
 }
 
-// --- Day 5: Async AI Facilitator Types ---
-export type AiAction = 'cluster' | 'diagram' | 'summarize';
+// --- Day 5/6: Async AI Facilitator Types ---
+export type AiAction = 'cluster' | 'diagram' | 'summarize' | 'critique';
 
 export type AiJobStatus =
   | 'queued'
