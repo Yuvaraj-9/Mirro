@@ -66,6 +66,13 @@ docker compose -f docker-compose.scale.yml up --build -d
 
 ---
 
+## Production Deployment (Vercel + Railway)
+
+- **Vercel (`apps/web`):** Set Root Directory to `apps/web`. Replace `<YOUR-RAILWAY-API-DOMAIN>` in `apps/web/vercel.json` with your Railway Spring Boot domain so `/api/:path*` proxies directly to the Core API before the SPA fallback rewrite. Leave `VITE_API_URL` unset (or set to `https://mirroai.vercel.app`) to use same-origin `/api/*` routing without double `/api/api` paths, and set `VITE_SYNC_URL` to `wss://<your-railway-sync-domain>`.
+- **Railway (`services/api`, `services/sync`, `services/ai-worker`):** Deploy each service from its `Dockerfile` alongside Railway PostgreSQL and Redis plugins, sharing the same `JWT_SECRET` and `INTERNAL_API_SECRET` across all three services and setting `ENABLE_EVAL_HOOKS=true` on `services/api` when evaluation hooks are required.
+
+---
+
 ## Environment Variables
 
 | Variable | Default | Purpose |

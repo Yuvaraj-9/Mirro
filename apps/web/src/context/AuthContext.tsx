@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { api, TOKEN_STORAGE_KEY } from '../lib/api';
+import { api, ApiError, TOKEN_STORAGE_KEY } from '../lib/api';
 import type { User } from '../types/api';
 
 interface AuthContextValue {
@@ -13,14 +13,35 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
+function readInitialToken(): string | null {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const queryToken = params.get('token')?.trim();
+    if (queryToken) {
+      localStorage.setItem(TOKEN_STORAGE_KEY, queryToken);
+      params.delete('token');
+      const nextSearch = params.toString();
+      const nextUrl =
+        window.location.pathname +
+        (nextSearch ? `?${nextSearch}` : '') +
+        window.location.hash;
+      window.history.replaceState({}, '', nextUrl);
+      return queryToken;
+    }
+  } catch {
+    // Fallback to localStorage below
+  }
+  return localStorage.getItem(TOKEN_STORAGE_KEY);
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
+  const [token, setToken] = useState<string | null>(() => readInitialToken());
   const [user, setUser] = useState<User | null>(null);
-  const [token, setToken] = useState<string | null>(() => localStorage.getItem(TOKEN_STORAGE_KEY));
-  const [isLoading, setIsLoading] = useState<boolean>(() => Boolean(localStorage.getItem(TOKEN_STORAGE_KEY)));
+  const [isLoading, setIsLoading] = useState<boolean>(() => Boolean(token));
 
   useEffect(() => {
-    const storedToken = localStorage.getItem(TOKEN_STORAGE_KEY);
-    if (!storedToken) {
+    const activeToken = token ?? localStorage.getItem(TOKEN_STORAGE_KEY);
+    if (!activeToken) {
       setIsLoading(false);
       return;
     }
@@ -31,14 +52,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       .then((me) => {
         if (!cancelled) {
           setUser(me);
-          setToken(storedToken);
+          setToken(activeToken);
         }
       })
-      .catch(() => {
+      .catch((err) => {
         if (!cancelled) {
-          localStorage.removeItem(TOKEN_STORAGE_KEY);
-          setToken(null);
-          setUser(null);
+          // Only evict stored JWT on explicit 401/403 so transient errors across concurrent tabs don't log out peers
+          if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+            localStorage.removeItem(TOKEN_STORAGE_KEY);
+            setToken(null);
+            setUser(null);
+          }
         }
       })
       .finally(() => {
@@ -50,7 +74,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [token]);
 
   const login = useCallback(async (email: string, password: string) => {
     const res = await api.auth.login({ email, password });
