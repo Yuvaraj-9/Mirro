@@ -36,7 +36,7 @@ public class SecurityConfig {
     public SecurityConfig(
             JwtAuthenticationFilter jwtAuthenticationFilter,
             ObjectMapper objectMapper,
-            @Value("${app.cors.allowed-origins:http://localhost:5173}") String allowedOriginsRaw
+            @Value("${app.cors.allowed-origins:http://localhost:5173,https://mirroai.vercel.app}") String allowedOriginsRaw
     ) {
         this.jwtAuthenticationFilter = jwtAuthenticationFilter;
         this.objectMapper = objectMapper;

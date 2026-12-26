@@ -2,7 +2,7 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://<YOUR-RAILWAY-API-DOMAIN>.up.railway.app/api/:path*"
+      "destination": "https://mirro-production-cadff403.up.railway.app/api/:path*"
     },
     {
       "source": "/(.*)",
