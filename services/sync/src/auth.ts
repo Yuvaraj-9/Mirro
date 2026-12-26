@@ -71,6 +71,9 @@ export async function verifyBoardAccessWithCoreApi(
   });
 
   if (!response.ok) {
+    console.warn(
+      `[Auth] Core API internal access check returned HTTP ${response.status} for board=${boardId} user=${userId}`
+    );
     return { allowed: false, role: null };
   }
 

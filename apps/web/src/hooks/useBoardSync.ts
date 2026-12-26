@@ -61,6 +61,7 @@ interface UseBoardSyncParams {
   user: User | null;
   myRole: BoardRole | null;
   onBoardEvent?: (event: BoardEvent) => void;
+  onAuthRejected?: () => void;
 }
 
 export interface CreateObjectInput {
@@ -96,11 +97,14 @@ export function useBoardSync({
   user,
   myRole,
   onBoardEvent,
+  onAuthRejected,
 }: UseBoardSyncParams) {
   const onBoardEventRef = useRef<((event: BoardEvent) => void) | undefined>(
     onBoardEvent
   );
   onBoardEventRef.current = onBoardEvent;
+  const onAuthRejectedRef = useRef<(() => void) | undefined>(onAuthRejected);
+  onAuthRejectedRef.current = onAuthRejected;
   const [objects, setObjects] = useState<BoardObject[]>([]);
   const [connectionStatus, setConnectionStatus] =
     useState<ConnectionStatus>('connecting');
@@ -224,12 +228,32 @@ export function useBoardSync({
       }
     };
 
+    let hasEverConnected = false;
+    let consecutiveFailedHandshakes = 0;
+
     provider.on(
       'status',
       (event: { status: 'connected' | 'connecting' | 'disconnected' }) => {
+        if (event.status === 'connected') {
+          hasEverConnected = true;
+          consecutiveFailedHandshakes = 0;
+        }
         setConnectionStatus(event.status);
       }
     );
+
+    provider.on('connection-close', () => {
+      if (!hasEverConnected && provider.shouldConnect) {
+        consecutiveFailedHandshakes += 1;
+        if (consecutiveFailedHandshakes >= 3) {
+          // Stop infinite 401/403 WebSocket handshake retry spam
+          provider.shouldConnect = false;
+          provider.disconnect();
+          setConnectionStatus('disconnected');
+          onAuthRejectedRef.current?.();
+        }
+      }
+    });
 
     // 3. Configure local Awareness state (user, cursor, selectedIds)
     const localColor = deterministicColor(user.id);

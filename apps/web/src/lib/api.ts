@@ -17,11 +17,13 @@ import type {
 } from '../types/api';
 
 const RAW_API_URL = (import.meta.env.VITE_API_URL ?? '').trim();
-const API_BASE_URL = (
-  RAW_API_URL || (import.meta.env.DEV ? 'http://localhost:8080' : '')
-)
-  .replace(/\/+$/, '')
-  .replace(/\/api$/i, '');
+// In production (Vercel), always use same-origin `/api/...` so requests route through vercel.json rewrites
+// even if a stale VITE_API_URL is set. In local dev, default to http://localhost:8080.
+const API_BASE_URL = import.meta.env.PROD
+  ? ''
+  : (RAW_API_URL || 'http://localhost:8080')
+      .replace(/\/+$/, '')
+      .replace(/\/api$/i, '');
 export const TOKEN_STORAGE_KEY = 'mirro_jwt_token';
 
 export class ApiError extends Error {

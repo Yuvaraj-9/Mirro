@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type Konva from 'konva';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeft,
@@ -82,7 +82,9 @@ function actionPastLabel(action: AiAction): string {
 export function BoardPage() {
   const { boardId } = useParams<{ boardId: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { user, token } = useAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const { user, token, setAuthToken, logout } = useAuth();
 
   const [board, setBoard] = useState<Board | null>(null);
   const [loading, setLoading] = useState(true);
@@ -156,23 +158,43 @@ export function BoardPage() {
     setFocusBoundsRequest({ bounds, nonce: Date.now() });
   }, []);
 
-  const fetchBoard = useCallback(async (id: string) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await api.boards.get(id);
-      setBoard(data);
-      setDraftTitle(data.title);
-    } catch (err) {
-      setError(
-        err instanceof ApiError
-          ? err.message
-          : 'Unable to load board or verify permissions.'
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const handleAuthInvalid = useCallback(() => {
+    setBoard(null);
+    logout();
+    const nextParams = new URLSearchParams(location.search);
+    nextParams.delete('token');
+    const qs = nextParams.toString();
+    const redirectTarget = encodeURIComponent(
+      location.pathname + (qs ? `?${qs}` : '')
+    );
+    navigate(`/login?redirect=${redirectTarget}`, { replace: true });
+  }, [logout, navigate, location.pathname, location.search]);
+
+  const fetchBoard = useCallback(
+    async (id: string) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const data = await api.boards.get(id);
+        setBoard(data);
+        setDraftTitle(data.title);
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          handleAuthInvalid();
+          return;
+        }
+        setBoard(null);
+        setError(
+          err instanceof ApiError
+            ? err.message
+            : 'Unable to load board or verify permissions.'
+        );
+      } finally {
+        setLoading(false);
+      }
+    },
+    [handleAuthInvalid]
+  );
 
   const loadComments = useCallback(async (id: string) => {
     try {
@@ -192,13 +214,28 @@ export function BoardPage() {
     }
   }, []);
 
+  // Prioritize any ?token=... query parameter over stale localStorage tokens
   useEffect(() => {
-    if (boardId) {
+    const queryToken = searchParams.get('token')?.trim();
+    if (!queryToken) return;
+
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete('token');
+    setSearchParams(nextParams, { replace: true });
+
+    if (queryToken !== token) {
+      setBoard(null);
+      setAuthToken(queryToken);
+    }
+  }, [searchParams, setSearchParams, token, setAuthToken]);
+
+  useEffect(() => {
+    if (boardId && !searchParams.get('token')) {
       void fetchBoard(boardId);
       void loadComments(boardId);
       void loadMembers(boardId);
     }
-  }, [boardId, fetchBoard, loadComments, loadMembers]);
+  }, [boardId, token, searchParams, fetchBoard, loadComments, loadMembers]);
 
   // Handle incoming live WebSocket MESSAGE_BOARD_EVENT (101)
   const handleBoardEvent = useCallback(
@@ -318,6 +355,18 @@ export function BoardPage() {
     return () => window.clearInterval(timer);
   }, [board, activeAiJob, showAiCompletionToast]);
 
+  const handleWsAuthRejected = useCallback(() => {
+    if (!boardId) return;
+    // Re-check board authorization via REST; if 401/403, clear stale token and redirect cleanly
+    api.boards
+      .get(boardId)
+      .catch((err) => {
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          handleAuthInvalid();
+        }
+      });
+  }, [boardId, handleAuthInvalid]);
+
   const {
     objects,
     connectionStatus,
@@ -344,6 +393,7 @@ export function BoardPage() {
     user,
     myRole: board?.myRole ?? null,
     onBoardEvent: handleBoardEvent,
+    onAuthRejected: handleWsAuthRejected,
   });
 
   // Handle deep-link query params (?commentId=...&objectId=...) from NotificationBell

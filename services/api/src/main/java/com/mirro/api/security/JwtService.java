@@ -23,7 +23,8 @@ public class JwtService {
             @Value("${app.jwt.secret}") String secret,
             @Value("${app.jwt.expiration-ms:604800000}") long expirationMs
     ) {
-        byte[] keyBytes = secret.getBytes(StandardCharsets.UTF_8);
+        String normalizedSecret = secret != null ? secret.trim() : "";
+        byte[] keyBytes = normalizedSecret.getBytes(StandardCharsets.UTF_8);
         if (keyBytes.length < 32) {
             throw new IllegalStateException("JWT_SECRET must be at least 32 characters long for HS256");
         }

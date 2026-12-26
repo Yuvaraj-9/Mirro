@@ -8,6 +8,7 @@ interface AuthContextValue {
   isLoading: boolean;
   login: (email: string, password: string) => Promise<void>;
   register: (name: string, email: string, password: string) => Promise<void>;
+  setAuthToken: (newToken: string) => void;
   logout: () => void;
 }
 
@@ -90,6 +91,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(res.user);
   }, []);
 
+  const setAuthToken = useCallback((newToken: string) => {
+    const trimmed = newToken.trim();
+    if (!trimmed) return;
+    localStorage.setItem(TOKEN_STORAGE_KEY, trimmed);
+    setIsLoading(true);
+    setUser(null);
+    setToken(trimmed);
+  }, []);
+
   const logout = useCallback(() => {
     localStorage.removeItem(TOKEN_STORAGE_KEY);
     setToken(null);
@@ -103,9 +113,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       isLoading,
       login,
       register,
+      setAuthToken,
       logout,
     }),
-    [user, token, isLoading, login, register, logout]
+    [user, token, isLoading, login, register, setAuthToken, logout]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

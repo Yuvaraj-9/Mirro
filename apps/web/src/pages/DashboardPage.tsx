@@ -53,11 +53,16 @@ export function DashboardPage() {
         setBoards([]);
       }
     } catch (err) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        logout();
+        navigate('/login', { replace: true });
+        return;
+      }
       setError(err instanceof ApiError ? err.message : 'Failed to load workspaces');
     } finally {
       setLoadingWorkspaces(false);
     }
-  }, []);
+  }, [logout, navigate]);
 
   useEffect(() => {
     void loadWorkspaces();
@@ -70,11 +75,16 @@ export function DashboardPage() {
       const list = await api.workspaces.listBoards(workspaceId);
       setBoards(list);
     } catch (err) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        logout();
+        navigate('/login', { replace: true });
+        return;
+      }
       setError(err instanceof ApiError ? err.message : 'Failed to load boards');
     } finally {
       setLoadingBoards(false);
     }
-  }, []);
+  }, [logout, navigate]);
 
   useEffect(() => {
     if (selectedWorkspaceId) {
