@@ -237,12 +237,18 @@ export function useBoardSync({
       user: {
         id: user.id,
         name: user.name,
+        email: user.email,
         color: localColor,
         role: myRole,
       },
       cursor: null,
       selectedIds: [],
     });
+
+    const handleBeforeUnload = () => {
+      provider.awareness.setLocalState(null);
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
 
     const syncAwarenessToState = (
       changes?: { added: number[]; updated: number[]; removed: number[] }
@@ -259,7 +265,7 @@ export function useBoardSync({
       }
 
       const states = provider.awareness.getStates();
-      const peers: OnlinePresenceUser[] = [];
+      const uniquePeers = new Map<string, OnlinePresenceUser>();
       const remotes: RemotePresence[] = [];
 
       states.forEach((raw, clientId) => {
@@ -270,14 +276,18 @@ export function useBoardSync({
         const userInfo: PresenceUserInfo = {
           id: u.id,
           name: u.name || 'Collaborator',
+          email: typeof u.email === 'string' ? u.email : undefined,
           color: u.color || deterministicColor(u.id),
           role: (u.role as BoardRole) || 'viewer',
         };
 
-        peers.push({
-          clientId,
-          ...userInfo,
-        });
+        const dedupKey = userInfo.id || userInfo.email || userInfo.name;
+        if (!uniquePeers.has(dedupKey) || clientId === ydoc.clientID) {
+          uniquePeers.set(dedupKey, {
+            clientId,
+            ...userInfo,
+          });
+        }
 
         if (clientId !== ydoc.clientID) {
           const cursor =
@@ -302,7 +312,7 @@ export function useBoardSync({
         }
       });
 
-      setOnlineUsers(peers);
+      setOnlineUsers(Array.from(uniquePeers.values()));
       setRemotePresences(remotes);
     };
 
@@ -311,6 +321,7 @@ export function useBoardSync({
     syncObjectsToState();
 
     return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
       if (cursorTimerRef.current !== null) {
         window.clearTimeout(cursorTimerRef.current);
         cursorTimerRef.current = null;
@@ -322,6 +333,7 @@ export function useBoardSync({
       undoManager.off('stack-cleared', syncUndoStacks);
       undoManager.destroy();
       yObjects.unobserveDeep(syncObjectsToState);
+      provider.awareness.setLocalState(null);
       provider.awareness.off('change', syncAwarenessToState);
       provider.destroy();
       void idb.destroy();

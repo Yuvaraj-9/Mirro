@@ -19,6 +19,10 @@ export interface ClientMetadata {
   role: BoardRole;
 }
 
+export interface TrackedWebSocket extends WebSocket {
+  controlledAwarenessIds?: Set<number>;
+}
+
 export class BoardRoom {
   public readonly boardId: string;
   public readonly doc: Y.Doc;
@@ -235,11 +239,15 @@ export class BoardManager {
         const changedClients = added.concat(updated, removed);
         if (changedClients.length === 0) return;
 
-        if (origin instanceof WebSocket && room.clients.has(origin)) {
-          let controlled = room.controlledClientIds.get(origin);
+        if (origin && room.clients.has(origin as WebSocket)) {
+          const trackedWs = origin as TrackedWebSocket;
+          let controlled =
+            trackedWs.controlledAwarenessIds ??
+            room.controlledClientIds.get(trackedWs);
           if (!controlled) {
             controlled = new Set<number>();
-            room.controlledClientIds.set(origin, controlled);
+            trackedWs.controlledAwarenessIds = controlled;
+            room.controlledClientIds.set(trackedWs, controlled);
           }
           for (const id of added) controlled.add(id);
           for (const id of updated) controlled.add(id);
@@ -300,19 +308,26 @@ export class BoardManager {
 
   addClient(room: BoardRoom, ws: WebSocket, meta: ClientMetadata): void {
     this.cancelIdleTimer(room);
+    const trackedWs = ws as TrackedWebSocket;
+    const controlled = new Set<number>();
+    trackedWs.controlledAwarenessIds = controlled;
     room.clients.set(ws, meta);
-    room.controlledClientIds.set(ws, new Set<number>());
+    room.controlledClientIds.set(ws, controlled);
   }
 
   removeClient(room: BoardRoom, ws: WebSocket): void {
-    const controlled = room.controlledClientIds.get(ws);
+    const trackedWs = ws as TrackedWebSocket;
+    const controlled =
+      trackedWs.controlledAwarenessIds ?? room.controlledClientIds.get(ws);
     if (controlled && controlled.size > 0) {
       awarenessProtocol.removeAwarenessStates(
         room.awareness,
         Array.from(controlled),
-        null
+        'ws-disconnect'
       );
+      controlled.clear();
     }
+    delete trackedWs.controlledAwarenessIds;
     room.controlledClientIds.delete(ws);
     room.clients.delete(ws);
 

@@ -31,6 +31,7 @@ export interface BoardObject {
 export interface PresenceUserInfo {
   id: string;
   name: string;
+  email?: string;
   color: string;
   role: BoardRole;
 }

@@ -704,27 +704,39 @@ export function BoardPage() {
             )}
           </button>
 
-          {/* Connected User Avatars */}
-          <div
-            className="hidden items-center -space-x-1.5 sm:flex"
-            aria-label="Connected users"
-          >
-            {onlineUsers.slice(0, 5).map((peer) => (
+          {/* Connected User Avatars (deduplicated by user.id / email / name) */}
+          {(() => {
+            const seen = new Set<string>();
+            const uniqueOnlineUsers = onlineUsers.filter((peer) => {
+              const key = peer.id || peer.email || peer.name;
+              if (seen.has(key)) return false;
+              seen.add(key);
+              return true;
+            });
+
+            return (
               <div
-                key={peer.clientId}
-                title={`${peer.name} (${peer.role})`}
-                style={{ backgroundColor: peer.color }}
-                className="flex h-7 w-7 items-center justify-center rounded-full border-2 border-white text-[11px] font-bold text-white shadow-sm"
+                className="hidden items-center -space-x-1.5 sm:flex"
+                aria-label="Connected users"
               >
-                {peer.name.charAt(0).toUpperCase()}
+                {uniqueOnlineUsers.slice(0, 5).map((peer) => (
+                  <div
+                    key={peer.id || peer.email || peer.name}
+                    title={`${peer.name} (${peer.role})`}
+                    style={{ backgroundColor: peer.color }}
+                    className="flex h-7 w-7 items-center justify-center rounded-full border-2 border-white text-[11px] font-bold text-white shadow-sm"
+                  >
+                    {peer.name.charAt(0).toUpperCase()}
+                  </div>
+                ))}
+                {uniqueOnlineUsers.length > 5 && (
+                  <div className="flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-slate-700 text-[10px] font-bold text-white">
+                    +{uniqueOnlineUsers.length - 5}
+                  </div>
+                )}
               </div>
-            ))}
-            {onlineUsers.length > 5 && (
-              <div className="flex h-7 w-7 items-center justify-center rounded-full border-2 border-white bg-slate-700 text-[10px] font-bold text-white">
-                +{onlineUsers.length - 5}
-              </div>
-            )}
-          </div>
+            );
+          })()}
 
           <div className="h-5 w-px bg-slate-200" />
 
