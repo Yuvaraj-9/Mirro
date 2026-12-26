@@ -1,12 +1,12 @@
 import { Job, Worker } from 'bullmq';
 import { Redis } from 'ioredis';
-import { config } from './config';
-import { AI_QUEUE_NAME, emitJobProgressEvent } from './queue';
-import { runClusterProcessor } from './processors/cluster';
-import { runDiagramProcessor } from './processors/diagram';
-import { runSummarizeProcessor } from './processors/summarize';
-import { runCritiqueProcessor } from './processors/critique';
-import type { AiJobData, AiJobProgressPayload, AiJobStatus } from './types';
+import { config } from './config.js';
+import { AI_QUEUE_NAME, emitJobProgressEvent } from './queue.js';
+import { runClusterProcessor } from './processors/cluster.js';
+import { runDiagramProcessor } from './processors/diagram.js';
+import { runSummarizeProcessor } from './processors/summarize.js';
+import { runCritiqueProcessor } from './processors/critique.js';
+import type { AiJobData, AiJobProgressPayload, AiJobStatus } from './types.js';
 
 export const workerRedisConnection = new Redis(config.REDIS_URL, {
   maxRetriesPerRequest: null,

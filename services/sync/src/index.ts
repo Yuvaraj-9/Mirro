@@ -7,15 +7,15 @@ import * as awarenessProtocol from 'y-protocols/awareness';
 import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
 
-import { config } from './config';
-import { PersistenceService } from './persistence';
-import { RedisSyncBus } from './redisBus';
-import { BoardManager, BoardRoom, ClientMetadata } from './boardManager';
+import { config } from './config.js';
+import { PersistenceService } from './persistence.js';
+import { RedisSyncBus } from './redisBus.js';
+import { BoardManager, BoardRoom, ClientMetadata } from './boardManager.js';
 import {
   authenticateUpgrade,
   isValidUuid,
   verifyInternalSecret,
-} from './auth';
+} from './auth.js';
 import {
   encodeAwarenessMessage,
   encodeSyncStep1,
@@ -23,14 +23,14 @@ import {
   MESSAGE_AWARENESS,
   MESSAGE_BOARD_EVENT,
   MESSAGE_SYNC,
-} from './protocol';
+} from './protocol.js';
 import {
   buildYObjectFromPayload,
   getObjectsMap,
   isValidObjectType,
   serializeYObject,
   VALID_OBJECT_TYPES,
-} from './schema';
+} from './schema.js';
 
 const persistence = new PersistenceService();
 const redisBus = new RedisSyncBus();

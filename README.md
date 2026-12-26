@@ -36,14 +36,14 @@ docker compose up -d --wait
 ```powershell
 cd services/sync
 npm install
-npm start
+npm run dev   # or: npm run build; npm start
 ```
 
 ### 4. Start Async AI Worker (`:4001`)
 ```powershell
 cd services/ai-worker
 npm install
-npm start
+npm run dev   # or: npm run build; npm start
 ```
 
 ### 5. Start Spring Boot Core API (`:8080`)

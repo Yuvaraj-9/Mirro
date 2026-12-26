@@ -1,5 +1,5 @@
-import { config } from './config';
-import type { BoardObjectRecord } from './types';
+import { config } from './config.js';
+import type { BoardObjectRecord } from './types.js';
 
 export interface AiApplyRequest {
   creates?: Array<Record<string, unknown>>;

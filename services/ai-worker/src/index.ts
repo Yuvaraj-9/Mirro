@@ -1,14 +1,14 @@
 import crypto from 'node:crypto';
 import express, { Request, Response, NextFunction } from 'express';
 import { v4 as uuidv4 } from 'uuid';
-import { config } from './config';
-import { aiQueue, emitJobProgressEvent, queueRedisConnection } from './queue';
-import { startAiWorker, workerRedisConnection } from './worker';
+import { config } from './config.js';
+import { aiQueue, emitJobProgressEvent, queueRedisConnection } from './queue.js';
+import { startAiWorker, workerRedisConnection } from './worker.js';
 import type {
   AiAction,
   AiJobProgressPayload,
   AiJobStatus,
-} from './types';
+} from './types.js';
 
 const VALID_ACTIONS: readonly AiAction[] = [
   'cluster',

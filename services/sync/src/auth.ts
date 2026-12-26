@@ -1,8 +1,8 @@
 import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
-import { config } from './config';
-import type { BoardRole } from './schema';
-import type { ClientMetadata } from './boardManager';
+import { config } from './config.js';
+import type { BoardRole } from './schema.js';
+import type { ClientMetadata } from './boardManager.js';
 
 interface JwtPayload {
   sub?: string;

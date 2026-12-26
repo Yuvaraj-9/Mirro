@@ -1,9 +1,9 @@
 import dagre from '@dagrejs/dagre';
 import { v4 as uuidv4 } from 'uuid';
-import { generateStructuredJson } from '../gemini';
-import { computeBounds, findEmptyCanvasOrigin } from '../layout';
-import { applyAiBatchToSync, fetchBoardObjects } from '../syncClient';
-import { AiUserError } from '../types';
+import { generateStructuredJson } from '../gemini.js';
+import { computeBounds, findEmptyCanvasOrigin } from '../layout.js';
+import { applyAiBatchToSync, fetchBoardObjects } from '../syncClient.js';
+import { AiUserError } from '../types.js';
 
 interface DiagramNodeSpec {
   key: string;

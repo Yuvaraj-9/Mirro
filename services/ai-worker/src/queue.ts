@@ -1,8 +1,8 @@
 import { Queue } from 'bullmq';
 import { Redis } from 'ioredis';
-import { config } from './config';
-import { broadcastSyncEvent } from './syncClient';
-import type { AiAction, AiJobData, AiJobStatus } from './types';
+import { config } from './config.js';
+import { broadcastSyncEvent } from './syncClient.js';
+import type { AiAction, AiJobData, AiJobStatus } from './types.js';
 
 export const AI_QUEUE_NAME = 'mirro-ai-jobs';
 

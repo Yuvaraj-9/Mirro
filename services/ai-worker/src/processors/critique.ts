@@ -1,7 +1,7 @@
-import { config } from '../config';
-import { generateStructuredJson } from '../gemini';
-import { fetchBoardObjects } from '../syncClient';
-import { AiUserError, BoardObjectRecord } from '../types';
+import { config } from '../config.js';
+import { generateStructuredJson } from '../gemini.js';
+import { fetchBoardObjects } from '../syncClient.js';
+import { AiUserError, BoardObjectRecord } from '../types.js';
 
 export interface CritiqueItem {
   objectId: string | null;

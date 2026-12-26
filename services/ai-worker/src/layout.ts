@@ -1,4 +1,4 @@
-import type { BoardObjectRecord, CanvasBounds } from './types';
+import type { BoardObjectRecord, CanvasBounds } from './types.js';
 
 export function findEmptyCanvasOrigin(
   existingObjects: BoardObjectRecord[]

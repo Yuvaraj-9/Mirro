@@ -1,16 +1,16 @@
 import { WebSocket } from 'ws';
 import * as Y from 'yjs';
 import * as awarenessProtocol from 'y-protocols/awareness';
-import { config } from './config';
-import { PersistenceService } from './persistence';
-import { RedisSyncBus } from './redisBus';
+import { config } from './config.js';
+import { PersistenceService } from './persistence.js';
+import { RedisSyncBus } from './redisBus.js';
 import {
   encodeAiBatch,
   encodeAwarenessMessage,
   encodeBoardEvent,
   encodeSyncUpdate,
-} from './protocol';
-import type { BoardRole } from './schema';
+} from './protocol.js';
+import type { BoardRole } from './schema.js';
 
 export interface ClientMetadata {
   userId: string;

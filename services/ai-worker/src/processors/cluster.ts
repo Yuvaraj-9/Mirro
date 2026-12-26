@@ -1,8 +1,8 @@
 import { v4 as uuidv4 } from 'uuid';
-import { generateStructuredJson } from '../gemini';
-import { computeBounds } from '../layout';
-import { applyAiBatchToSync, fetchBoardObjects } from '../syncClient';
-import { AiUserError, BoardObjectRecord } from '../types';
+import { generateStructuredJson } from '../gemini.js';
+import { computeBounds } from '../layout.js';
+import { applyAiBatchToSync, fetchBoardObjects } from '../syncClient.js';
+import { AiUserError, BoardObjectRecord } from '../types.js';
 
 interface ClusterTheme {
   title: string;

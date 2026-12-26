@@ -1,6 +1,6 @@
 import pg from 'pg';
 import * as Y from 'yjs';
-import { config } from './config';
+import { config } from './config.js';
 
 const { Pool } = pg;
 
